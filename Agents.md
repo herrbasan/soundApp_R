@@ -31,7 +31,7 @@
 
 `soundApp_R` is the native Rust rewrite of SoundApp (reference Electron codebase at `D:\Work\_GIT\SoundApp`), built on **`nui`**, a standalone, high-performance native Rust port of the `nui_wc2` (v3.0.0 `"slate"`, reference at `D:\Work\_GIT\nui_wc2` / `https://github.com/herrbasan/nui_wc2`) design system and component library. **Since 2026-11-29, `nui` lives in its own repository: `D:\DEV\nUI_rust` (https://github.com/herrbasan/nUI_rust).**
 
-This workspace holds **one crate**: `soundapp` (the player application). The reusable `nui` library and `nui-demo` (standalone component playground, the iteration surface for all nui design work) live in the sibling `nUI_rust` repo. Planned there next: `nui-shell`, an app-runtime crate that will absorb soundapp's generic plumbing (window manager, tray, taskbar grouping, single instance, file-association/installer helpers) so nDeck and other apps can share it.
+This workspace holds **one crate**: `soundapp` (the player application). The reusable `nui` library, **`nui-shell`** (app runtime: window manager, tray, taskbar grouping, drag/resize, single instance) and `nui-demo` (standalone component playground, the iteration surface for all nui design work) live in the sibling `nUI_rust` repo; soundapp consumes both libraries via path deps. All UI-library and shell work happens there now.
 
 ## Reference Sources & Development Orchestration
 
@@ -143,6 +143,8 @@ soundApp_R/
 5. **Visual Verification via `--screenshot`:**
    - Run `.\target\release\soundapp_r.exe --screenshot .\target\preview.png --seconds 1` to capture the exact GPU framebuffer via `glReadPixels` and inspect with `view_image`. Use `--open-window <key>` to capture a secondary window, and add `--screenshot-delay <ms>` when the content arrives asynchronously (waveform overview, meters) — without it the capture is the window's *first* frame.
    - A `--screenshot` run is **fully cloaked**: every window stays hidden (`WS_VISIBLE` off) and `DWMWA_CLOAK`ed for the whole run, and no reveal/focus call is made — the capture is safe to run while the machine is in use. Because a hidden window is never asked to paint, the frames a capture needs are rendered from the loop tick (`pump_cloaked_capture`) instead of `request_redraw`.
+   - **No visible harness windows without the owner's explicit ok** (2026-11-29: focus-stealing captures interfered with his work — a visible capture window received his keystrokes and flipped the harness profile to light mode / 0.95 zoom).
+   - Player captures are **timing-sensitive**: metadata/cover arrive asynchronously, so early frames differ from settled ones. For byte-parity use nui-demo (static content) or `--screenshot-delay`; and the harness profile `target\release\user.json` must stay `dark_mode: true`, `ui_zoom: 1.0` for baseline comparisons.
    - Drag-and-drop cannot be scripted (winit takes drags over OLE): `--drop-probe <mixer|add|replace> "<path;path>"` replays one drop through the real handler and prints the resulting stem list.
    - The release exe is GUI-subsystem: PowerShell captures via pipes (`$out = & exe` returns immediately for GUI children — use `Start-Process -RedirectStandardOutput` or `scripts/measure.ps1`). Field timings land in `perf_log.txt` next to `user.json` regardless.
 6. **Zero Idle CPU & Bounded Repaint Loop:**

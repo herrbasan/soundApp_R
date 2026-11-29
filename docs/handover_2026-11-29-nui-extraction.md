@@ -43,3 +43,23 @@ verifies independently before pushing. Both split subagents reported false premi
   layer); nPM later. Generalize only what two consumers require.
 - Known general-duty gaps: no IME, limited focus/keyboard nav, winit event dispatch still in the
   soundapp binary (should become `nui::input`).
+
+## Addendum — same evening: nui-shell landed, cloaked captures
+
+- **nui-shell exists** (nUI_rust `384acb3`): `window.rs` moved verbatim (WindowManager/WindowSpec/
+  tray/taskbar/drag-resize/focus). `Ui::secondary_window_header` had to stay in nui (inherent impl,
+  E0116) and now lives in widgets.rs; `nui::diag::diag` widened to `pub`. Demo pixels byte-identical.
+- **soundapp consumes it** (soundApp_R `3f891e7`): pure import switch; `single_instance.rs` deleted
+  from the app, now `nui_shell::single_instance` keyed by `INSTANCE_KEY = "SoundAppR-single-instance-v1"`
+  (exact old pipe/mutex names — wire-compatible with running older builds).
+- **Cloaked captures** (soundApp_R `0af70d9`, nUI_rust `61732cd`): `--screenshot` runs are now
+  invisible. Two discovered traps: `Renderer::new` starts with `pending_reveal: true` (so skipping
+  `request_reveal()` was not enough — cancel via `cloak_and_hide()`), and a hidden window never gets
+  `WM_PAINT` (capture frames are pumped from the loop tick). Verified via event_log:
+  `os=0 cloak=1`, no reveal, no focus. Demo cloaked capture byte-identical to baseline.
+- **Coordination rule (owner):** no visible app launches without his explicit ok; cloaked captures
+  are the default verification. Earlier hash mismatches during the day were environmental
+  (async metadata arriving + his keystrokes flipping the harness profile to light/0.95 zoom),
+  not rendering regressions.
+- Remaining for the framework: file-association/installer helpers, `nui::input` extraction, nDeck
+  vertical slice.
