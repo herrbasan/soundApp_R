@@ -1,5 +1,6 @@
 # soundApp_R & NUI Rust — Agent Briefing
 
+> **2026-11-29 — nUI EXTRACTION:** `crates/nui` + `crates/nui-demo` moved out into **`D:\DEV\nUI_rust`** (https://github.com/herrbasan/nUI_rust, public) with full subtree history. soundapp consumes nui via path dep `../../../nUI_rust/crates/nui`; CI clones that repo next to the checkout (optional pin: repo variable `NUI_RUST_REF`). Pre-split state here: tag `pre-nui-split` (= `5fbbfa6`, v0.2.6). Extraction commit `b40aabad`; post-split player screenshot **byte-identical** to the pre-split baseline. Details + next steps (nui-shell, nDeck as second consumer): `docs/handover_2026-11-29-nui-extraction.md`.
 > **START HERE:** Read **[`docs/handover_2026-11-10.md`](docs/handover_2026-11-10.md)** — "it quits the moment I interact" was **not** a crash: every field session exited through `request-close`, reached only from Escape, and the Escape edges are generated (release→press gaps of 0.09–0.51 ms, impossible for a human). Fix = the four-signature `escape_ghost_verdict` guard, verified by replaying both measured sessions. Then **[`docs/handover_2026-11-08.md`](docs/handover_2026-11-08.md)** — the playback CPU pass (post-track-end core spin, parking, bulk rtrb, adaptive waveform pacing) and the Monitoring pass (mouse-move analysis freeze root cause, redraw storm, canvas padding). Then **[`docs/handover_2026-11-02.md`](docs/handover_2026-11-02.md)** for the Multi-Track drop fixes, HQ-default change, the dBFS stem VU and the Monitoring OVERVIEW row, **[`docs/handover_2026-10-28.md`](docs/handover_2026-10-28.md)** for the window-toggle root cause, the event log and the output-sample-rate findings, and **[`docs/development_plan.md`](docs/development_plan.md)** for benchmarks, solved rendering/typography/FFmpeg traps, and the longer roadmap. `docs/handover_2026-10-24.md` remains valid for architecture and earlier findings.
 > **ROLLBACK POINT:** `288e29b` (`v0.2.2`) is the last owner-validated build before the Escape fix; `v0.2.5` carries the fix. `v0.2.6` adds the stale-end-of-track load fix (silent auto-advance / next-track stall behind a slow `avformat_open_input`). `v0.2.4` is the broken published release — never download it.
 > **RESOLVED 2026-10-25 (ALPHATAP field box):** frameless-window DWM composition offset — content displaced down/right, metrics healthy. Root cause: winit's undecorated windows carry `WS_CAPTION|WS_THICKFRAME|…`, and this driver stack places the window surface at that style's frame origin while the client claims the whole window. Fixed by stripping the bits + suppressing non-client painting in `crates/nui/src/render.rs`. Measurements, verified matrix and the one open item (native drag/resize) in **[`docs/handover_alphatap-render-offset-2026-10-25.md`](docs/handover_alphatap-render-offset-2026-10-25.md)**.
@@ -28,16 +29,16 @@
 
 ## Overview
 
-`soundApp_R` is the native Rust rewrite of SoundApp (reference Electron codebase at `D:\Work\_GIT\SoundApp`), paired with **`nui`** (`crates/nui`), a standalone, high-performance native Rust port of the `nui_wc2` (v3.0.0 `"slate"`, reference at `D:\Work\_GIT\nui_wc2` / `https://github.com/herrbasan/nui_wc2`) design system and component library.
+`soundApp_R` is the native Rust rewrite of SoundApp (reference Electron codebase at `D:\Work\_GIT\SoundApp`), built on **`nui`**, a standalone, high-performance native Rust port of the `nui_wc2` (v3.0.0 `"slate"`, reference at `D:\Work\_GIT\nui_wc2` / `https://github.com/herrbasan/nui_wc2`) design system and component library. **Since 2026-11-29, `nui` lives in its own repository: `D:\DEV\nUI_rust` (https://github.com/herrbasan/nUI_rust).**
 
-The workspace has **three crates**: the reusable `nui` library, `nui-demo` (a standalone component playground), and `soundapp` (the player application).
+This workspace holds **one crate**: `soundapp` (the player application). The reusable `nui` library and `nui-demo` (standalone component playground, the iteration surface for all nui design work) live in the sibling `nUI_rust` repo. Planned there next: `nui-shell`, an app-runtime crate that will absorb soundapp's generic plumbing (window manager, tray, taskbar grouping, single instance, file-association/installer helpers) so nDeck and other apps can share it.
 
 ## Reference Sources & Development Orchestration
 
 - **Original Electron SoundApp:** `D:\Work\_GIT\SoundApp`. Inspect this codebase to verify reference behavior before porting features or changing parity-sensitive logic. Full Help content is in `D:\Work\_GIT\SoundApp\html\help.html`.
 - **Original UI screenshots:** `docs/reference_ui/`. Compare Rust UI work against these captures; the set is still growing and is not yet a complete visual specification.
 - The lead agent orchestrates development: break work into bounded tasks, integrate changes, verify results directly, and check in frequently.
-- **Implementation is done by the lead agent directly.** Subagent orchestration for implementation was tried on 2026-10-28 and abandoned at the owner's request — per-feature wall-clock (agent 9–16 min + lead verification + commit) did not beat direct work, and one agent stalled 67 min with zero turns (`herrbasan/LLM-Gateway#14`). Subagents are for parallel **read-only** analysis and web research, when explicitly requested.
+- **Implementation orchestration (updated 2026-11-29, owner's instruction):** the Kimi seat **orchestrates and explains**; **deepseek-flash-chat subagents do the hands-on implementation**. This supersedes the 2026-10-28 "lead implements directly" rule (abandoned then for wall-clock reasons). The verification standard is unchanged and non-negotiable: the orchestrator independently verifies every subagent claim (diff review, builds, screenshot hashes) before anything is pushed. During the nUI extraction, `nui-split-B` caught a wrong relative path in its brief, reported it, and corrected it — that behaviour is the standard.
 - When a subagent *is* used, the prompt must carry a current-state map (file:line, symbol names, exact gaps), a fixed design, and explicit verification gates — and must report discrepancies rather than improvise. `impl-drop-handoff-2` correctly reported that a premise in its brief was false instead of inventing a fix; that behaviour is the standard.
 - Research artefacts live in **`docs/research/`** (e.g. the VU/spectrum scaling spec with formulas and a numerical verification table).
 
@@ -53,39 +54,19 @@ The workspace has **three crates**: the reusable `nui` library, `nui-demo` (a st
 | [`docs/rust-native-ui-exploration.md`](docs/rust-native-ui-exploration.md) | Bare-metal UI tier analysis and widget inventory |
 | [`docs/rust-rendering-options.md`](docs/rust-rendering-options.md) | CPU vs GPU rendering cost model analysis |
 
-## Workspace Architecture (3 crates)
+## Workspace Architecture (1 crate + external nUI_rust)
 
 ```
 soundApp_R/
-  Cargo.toml              # Workspace root — members: crates/nui, crates/nui-demo, crates/soundapp
+  Cargo.toml              # Workspace root — member: crates/soundapp only
+                          #   nui resolves via ../../../nUI_rust/crates/nui (path dep)
   Agents.md               # This file (LLM architectural briefing)
   README.md               # User-facing documentation
   docs/                   # Feasibility, rendering options, native UI exploration, measured findings
   scripts/                # PowerShell 5.1 benchmark/release harnesses (ASCII-only)
   installer/              # Inno Setup installer, icon assets mapping, association generator
-  .github/workflows/      # Tag-driven Windows release build
+  .github/workflows/      # Tag-driven Windows release build (clones nUI_rust as sibling)
   crates/
-    nui/                  # Reusable UI library crate (zero audio/app dependencies)
-      assets/fonts/       # OpenSans-Regular, OpenSans-SemiBold, MaterialIcons-Regular
-      src/
-        lib.rs            # Public exports
-        render.rs         # Unified Scene display-list + Dual Backend (GPU OpenGL 3.3 SDF + CPU Softbuffer,
-                          #   kind = 0..5; kind 4 = AA capsule line, kind 5 = RGBA image quad) +
-                          #   DWMWA_CLOAK zero-flash window reveal
-        text.rs           # Swash OpenType shaping + Skrifa hinting + 4x subpixel + linear-light Gamma LUT
-                          #   + layout_rotated_ccw45 (-45 deg atlas-cached ribbon text)
-        widgets.rs        # nui_wc2 v3.0.0 "slate" theme tokens, interactive widgets, virtual_list,
-                          #   waveform, polyline, Win32 clipboard, dropzone; flat_slider keeps the
-                          #   touch-friendly hit rect independent from its painted/value-mapping track
-        layout.rs         # Declarative layout engine (Length, cols, rows, layout_grid, card, nui_card,
-                          #   content-sized nui_card_auto, input_group, form_field)
-        window.rs         # Multi-Window Manager (WindowManager, ManagedWindow, shared TextSystem atlas_gen sync,
-                          #   live OS-cursor/button probes for OLE file-drag overlays, taskbar group
-                          #   minimize/restore, Shell tray icon with Show/Quit, fast OS focus)
-    nui-demo/             # Standalone component playground -> nui_demo.exe (no audio/FFmpeg deps)
-      src/main.rs         # 6-tab NUI playground (menu bar, collapsible sidebar, modal dialog,
-                      # right-click context menu) + secondary UiState Inspector window (W)
-                      # + dropzone preview (D) + live window drag/resize
     soundapp/             # SoundApp application crate -> soundapp_r.exe
       assets/icons/       # app.ico (embedded resource ID 1) + per-format association icons
       assets/metronome/   # bundled click WAVs
@@ -132,11 +113,11 @@ soundApp_R/
                           #   default_dir)
 ```
 
-### The three binaries
+### The binary (nui & nui-demo now live in nUI_rust)
 
-1. **`crates/nui`** — reusable library: `render.rs` with `kind = 0..5` (0 sharp rect, 1 Swash glyph, 2 Fontdue glyph, 3 SDF shadow, 4 AA capsule line, **5 RGBA image quad**), zero-flash reveal (`DWMWA_CLOAK (13)` + theme-colored `GCLP_HBRBACKGROUND` brush and first fill; windows are created **hidden** and only uncloaked after the first presented frame), Swash subpixel shaping, `layout_rotated_ccw45` for atlas-cached `-45°` text, widgets, layout, window manager.
-2. **`crates/nui-demo`** → **`nui_demo.exe`** — standalone 6-tab NUI Component Playground (*Controls & Inputs*, *Layout & Cards*, *Vectors & Canvas*, *Typography & Icons*, *Virtual List 10k*, *Menus & Overlays*), wrapped in a real app shell: undecorated app header (empty middle = live window drag zone), `.nui-menu-bar` (File / View / Components / Diagnostics), an animated collapsible `nui-sidebar` + `nui-link-list[mode="fold"]`, a right-click `nui-context-menu`, and a modal `nui-dialog` that now owns every demo control the header used to carry. Plus a secondary `UiState` Inspector window (`W`) and dropzone preview (`D`); the window is resizable via edge/corner hit-testing. Zero audio/FFmpeg dependencies. **This is the iteration surface for `crates/nui` design work.**
-3. **`crates/soundapp`** → **`soundapp_r.exe`** — minimalist, fast-opening, low-footprint FFmpeg audio player: `480×278` with controls, `480×221` without (`C`); proportional UI scaling via `+`/`-`/`0`, `Ctrl+Wheel`, or undecorated edge/corner drag. Windows GUI subsystem: double-clicked launches never open a console; launched from a terminal the binary re-attaches to it so harness output stays visible (redirected/piped stdout is untouched). Recent additions (2026-10-28): playlist shuffle with history-back Prev, Multi-Track drop taking over playback, Add-zone drop playing instantly, one global key pass (window toggles + theme + controls + `I` reveal work from any window), Parameters lock/reset on close, persisted window geometry & open state, configurable default start directory (OS Music fallback), 0.2 s cover crossfade, and an engine that actually stops while paused.
+**`crates/soundapp`** → **`soundapp_r.exe`** — minimalist, fast-opening, low-footprint FFmpeg audio player: `480×278` with controls, `480×221` without (`C`); proportional UI scaling via `+`/`-`/`0`, `Ctrl+Wheel`, or undecorated edge/corner drag. Windows GUI subsystem: double-clicked launches never open a console; launched from a terminal the binary re-attaches to it so harness output stays visible (redirected/piped stdout is untouched). Recent additions (2026-10-28): playlist shuffle with history-back Prev, Multi-Track drop taking over playback, Add-zone drop playing instantly, one global key pass (window toggles + theme + controls + `I` reveal work from any window), Parameters lock/reset on close, persisted window geometry & open state, configurable default start directory (OS Music fallback), 0.2 s cover crossfade, and an engine that actually stops while paused.
+
+**`nui`** (library: renderer `kind = 0..5`, zero-flash `DWMWA_CLOAK` reveal, Swash subpixel text, widgets, layout, window manager) and **`nui-demo`** (`nui_demo.exe`, 6-tab component playground + Inspector + dropzone preview) are documented in `D:\DEV\nUI_rust\Agents.md`. All UI-library work happens there now.
 
 ## Test Media & Remote
 
@@ -145,15 +126,16 @@ soundApp_R/
 
 ## Core Design Principles & Rules
 
-1. **Strict Crate Boundary (`crates/nui` vs `crates/soundapp`):**
-   - `crates/nui` has **zero** audio or SoundApp dependencies (`winit`, `glow`, `glutin`, `softbuffer`, `swash`, `fontdue`, `tiny-skia`). Keep `nui` 100% general-purpose so it can be extracted into its own repository (`nui_rust`) at any time.
-   - `crates/nui-demo` depends only on `nui` + `winit` — never on `soundapp`.
+1. **Strict Crate Boundary (`nui` in nUI_rust vs `crates/soundapp` here):**
+   - `nui` lives in **`D:\DEV\nUI_rust\crates\nui`** and has **zero** audio or SoundApp dependencies (`winit`, `glow`, `glutin`, `softbuffer`, `swash`, `fontdue`, `tiny-skia`). Keep it 100% general-purpose; it is intended to grow into a publicly adoptable toolkit.
+   - soundapp consumes it via `nui = { path = "../../../nUI_rust/crates/nui" }`. Any nui change is made in nUI_rust and is picked up by the next soundapp build — never vendor a copy back into this repo.
+   - `nui-demo` (in nUI_rust) depends only on `nui` + `winit` — never on `soundapp`.
 2. **Dark Mode by Default (Accessibility):**
    - Always default to `Theme::dark(rem)`. Light mode (`Theme::light(rem)`) is supported and toggleable (`X` key), but every preview, screenshot, and default launch must be dark mode.
-3. **Dual-Backend Rendering (`nui/src/render.rs`):**
+3. **Dual-Backend Rendering (`nUI_rust/crates/nui/src/render.rs`):**
    - **GPU Backend (`BackendKind::Gpu`):** Single-draw-call (`glDrawArraysInstanced`) instanced renderer over `kind = 0..5` (rects, borders, soft shadows `kind = 3`, Swash/Fontdue glyphs `kind = 1/2`, AA capsule lines `kind = 4`, RGBA image quads `kind = 5`) with per-instance `clip_rect`.
    - **CPU Pixel Fallback (`BackendKind::Cpu`):** Direct `u32` (`0x00RRGGBB`) blitter over `softbuffer` with static-layer caching (`static_cache: Vec<u32>`) and integer LUT linear-light gamma blending.
-4. **Browser-Grade Typography (`nui/src/text.rs`):**
+4. **Browser-Grade Typography (`nUI_rust/crates/nui/src/text.rs`):**
    - Uses `swash` (OpenType `kern`/`liga` shaping + TrueType hinting + 4-bin horizontal subpixel positioning `0.0, 0.25, 0.5, 0.75`) + shaped-run caching + `2048x2048` glyph atlas.
    - `layout_rotated_ccw45` rasterizes a horizontal run, bilinearly rotates it `-45°` into a cached square atlas glyph (same generation counter as the atlas).
    - Never clear the glyph atlas mid-frame; `TextSystem::prepare_frame()` flushes at frame start if capacity is low.

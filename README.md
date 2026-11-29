@@ -1,22 +1,12 @@
 # soundApp_R
 
-Native Rust audio player & NUI component library. The workspace holds three crates: a reusable native UI library (`crates/nui`), a standalone component playground (`crates/nui-demo`), and the FFmpeg-based player (`crates/soundapp`). NUI is a native Rust port of the `nui_wc2` v3.0.0 `"slate"` design system with a dual GPU/CPU rendering pipeline and browser-grade typography.
+Native Rust audio player built on **[nUI_rust](https://github.com/herrbasan/nUI_rust)**. This repository holds the FFmpeg-based player (`crates/soundapp`). The UI library (`nui`) and its component playground (`nui-demo`) live in the separate nUI_rust repository — a native Rust port of the `nui_wc2` v3.0.0 `"slate"` design system with a dual GPU/CPU rendering pipeline and browser-grade typography.
 
 **Repository:** <https://github.com/herrbasan/soundApp_R>
 
 ## What's Inside
 
-- **`crates/nui` — Native NUI Component Library (zero audio dependencies):**
-  - **Dual-Backend Renderer:**
-    - **GPU (`glow` OpenGL 3.3 Core):** Single-draw-call instanced SDF renderer for rounded rects, borders, soft drop shadows, hierarchical clip rects, and glyph atlas rendering.
-    - **CPU Fallback (`softbuffer`):** Direct `u32` pixel blitter with static-layer caching and integer LUT gamma blending.
-  - **Browser-Grade Typography (`swash` + `skrifa`):** OpenType kerning & ligatures, TrueType hinting, 4-bin horizontal subpixel positioning (`0.0, 0.25, 0.5, 0.75`), and linear-light gamma-corrected dark-mode contrast.
-  - **Components (`ui.*`):** `tabs`, `button` (`Primary`, `Outline`, `Ghost`, `Success`, `Danger`), `segmented`, `text_input` (caret, drag-selection, horizontal scroll clip, clear button, Win32 clipboard), `select` (window-bounded, scrollable top-layer overlay popup), `slider` (bipolar center tick mark, wheel fine-adjust, double-click reset), `flat_slider` (hit target independent of the painted track), `checkbox`, `switch`, `radio`, `badge`, `virtual_list` (10k rows), `polyline`, `waveform`, `dropzone_overlay`.
-  - **Primitives:** `kind = 0..5` — sharp/rounded rects, SDF soft shadows, Swash/Fontdue glyphs, AA capsule lines (`kind = 4`), and RGBA image quads (`kind = 5`); plus `layout_rotated_ccw45` for atlas-cached `-45°` text.
-  - **HiDPI & Vector UI Zoom:** Per-Monitor V2 DPI aware + live vector zoom (`65%`–`200%`), with `DWMWA_CLOAK` zero-flash window reveal.
-- **`crates/nui-demo` — NUI Component Playground (`nui_demo.exe`):**
-  - Five tabs: *Controls & Inputs*, *Layout & Cards*, *Vectors & Canvas*, *Typography & Icons*, *Virtual List 10k*.
-  - Secondary `UiState` Inspector window (`W`) and file-drop preview (`D`). No audio or FFmpeg dependencies — this is where `crates/nui` components are designed and polished.
+- **`nui` + `nui-demo` — moved to [nUI_rust](https://github.com/herrbasan/nUI_rust):** the native NUI component library (dual GPU OpenGL 3.3 / CPU softbuffer renderer, `swash`+`skrifa` typography, the full `slate` widget set, `DWMWA_CLOAK` zero-flash reveal) and `nui_demo.exe`, the component playground where NUI components are designed and polished. See that repository's README for details.
 - **`crates/soundapp` — Minimalist Player (`soundapp_r.exe`):**
   - Fast-opening FFmpeg decode + lock-free `rtrb` ring buffer + `cpal` WASAPI output, cosine fades, 8-tap Lanczos resampling, and Rubber Band pitch/tempo/formant processing.
   - **Independent multi-track Mixer (`M`):** a separate output graph and transport with up to 20 streaming stems, synchronized start/seek/loop, per-stem gain/equal-power pan/mute/solo, real VU meters, master gain, and recursive drop-to-add/replace. `Ctrl+Shift+D` opens live per-stem drift/buffer/underrun diagnostics. Opening Mixer pauses the main player; closing Mixer destroys its engine.
@@ -30,9 +20,10 @@ Native Rust audio player & NUI component library. The workspace holds three crat
 ## Build & Run
 
 ```powershell
+git clone https://github.com/herrbasan/nUI_rust ..\nUI_rust   # once, next to this repo (path dependency)
 cargo build --release
 .\target\release\soundapp_r.exe          # player (default file: Y:\Test Files\Murr_01.mp3)
-.\target\release\nui_demo.exe            # NUI component playground
+# component playground: cd ..\nUI_rust; cargo run -p nui-demo --release
 ```
 
 Portable user state lives beside the executable: `user.json`; MIDI SoundFonts (`.sf2`/`.sf3`) are loaded from the sibling `soundfonts\` folder. When that directory is not writable (a normal Program Files install), state moves to `%APPDATA%\SoundAppR\user.json`, SoundFonts are read from both `%APPDATA%\SoundAppR\soundfonts\` and the bundled `soundfonts\` folder, and **Parameters → Open Soundfonts Folder** opens the writable AppData folder.
@@ -55,7 +46,7 @@ Two diagnostic logs sit beside `user.json`, both truncated per session:
 
 The release command builds the player, assembles the portable distribution, compiles the Inno Setup installer, creates the portable ZIP, and writes `dist\SHA256SUMS.txt`. It requires Inno Setup 6 (`ISCC_PATH` may point at the compiler). The installer defaults to a per-machine Program Files installation (elevation requested); `/CURRENTUSER` installs per user under Local AppData instead, with associations in HKCU. Both modes register SoundApp in Explorer's **Open with** list and Windows **Default apps**; neither forcibly replaces existing defaults. Choose SoundApp as the default in Windows Settings to use the bundled per-format icons.
 
-Pushing a `v*` tag runs [`.github/workflows/release.yml`](.github/workflows/release.yml) on Windows and publishes the installer, portable ZIP, and checksums. CI downloads the pinned FFmpeg/SoundFont bundle from the `deps-v1` release via `scripts\prepare-ci-deps.ps1`.
+Pushing a `v*` tag runs [`.github/workflows/release.yml`](.github/workflows/release.yml) on Windows and publishes the installer, portable ZIP, and checksums. CI downloads the pinned FFmpeg/SoundFont bundle from the `deps-v1` release via `scripts\prepare-ci-deps.ps1`, and clones `nUI_rust` next to the checkout (the player depends on it by relative path). Set the repository variable **`NUI_RUST_REF`** to a commit SHA or tag to pin the exact nUI_rust revision a release is built against; unset means current `master`.
 
 ### Player Hotkeys & Flags
 
