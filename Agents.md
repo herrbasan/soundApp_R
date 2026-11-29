@@ -142,6 +142,7 @@ soundApp_R/
    - Material Icons are centered using `TextSystem::layout_icon_centered` (true rasterized pixel bounding box `w, h`), never estimated font baselines.
 5. **Visual Verification via `--screenshot`:**
    - Run `.\target\release\soundapp_r.exe --screenshot .\target\preview.png --seconds 1` to capture the exact GPU framebuffer via `glReadPixels` and inspect with `view_image`. Use `--open-window <key>` to capture a secondary window, and add `--screenshot-delay <ms>` when the content arrives asynchronously (waveform overview, meters) — without it the capture is the window's *first* frame.
+   - A `--screenshot` run is **fully cloaked**: every window stays hidden (`WS_VISIBLE` off) and `DWMWA_CLOAK`ed for the whole run, and no reveal/focus call is made — the capture is safe to run while the machine is in use. Because a hidden window is never asked to paint, the frames a capture needs are rendered from the loop tick (`pump_cloaked_capture`) instead of `request_redraw`.
    - Drag-and-drop cannot be scripted (winit takes drags over OLE): `--drop-probe <mixer|add|replace> "<path;path>"` replays one drop through the real handler and prints the resulting stem list.
    - The release exe is GUI-subsystem: PowerShell captures via pipes (`$out = & exe` returns immediately for GUI children — use `Start-Process -RedirectStandardOutput` or `scripts/measure.ps1`). Field timings land in `perf_log.txt` next to `user.json` regardless.
 6. **Zero Idle CPU & Bounded Repaint Loop:**

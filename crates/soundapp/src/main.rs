@@ -312,6 +312,10 @@ struct App {
     /// Deferred secondary-window capture (`--screenshot-delay`).
     screenshot_delay: Option<Duration>,
     screenshot_at: Option<Instant>,
+    /// `--screenshot` run: every window stays hidden + cloaked for the whole
+    /// run, so no reveal, mapping or focus call is ever made (the owner is
+    /// using the machine while a capture runs).
+    cloaked_capture: bool,
     window: Option<Arc<Window>>,
     renderer: Option<Renderer>,
     scene: Scene,
@@ -3460,6 +3464,7 @@ impl App {
             screenshot_path: None,
             screenshot_delay: None,
             screenshot_at: None,
+            cloaked_capture: false,
             window: None,
             renderer: None,
             scene: Scene::new(),
@@ -4413,7 +4418,42 @@ impl App {
         }
     }
 
+    /// True while a `--screenshot` path is still waiting for the frame that
+    /// writes it (main window, deferred secondary, or `--screenshot-delay`).
+    fn capture_pending(&self) -> bool {
+        self.cloaked_capture
+            && (self.screenshot_path.is_some()
+                || self.screenshot_at.is_some()
+                || self
+                    .secondary_windows
+                    .windows
+                    .iter()
+                    .any(|w| w.screenshot_once.is_some()))
+    }
+
+    /// Cloaked-capture pump: no window is mapped, so WM_PAINT never arrives and
+    /// the frames the capture needs are rendered from the loop tick instead.
+    fn pump_cloaked_capture(&mut self) {
+        self.render();
+        let keys: Vec<&'static str> = self
+            .secondary_windows
+            .windows
+            .iter()
+            .filter(|w| w.screenshot_once.is_some())
+            .map(|w| w.key)
+            .collect();
+        for key in keys {
+            self.render_secondary_window(key);
+        }
+    }
+
     fn reveal_and_focus_main(&mut self) {
+        // A --screenshot run owns no visible window: mapping/focusing one here
+        // would put a window in front of whatever the owner is doing.
+        if self.cloaked_capture {
+            eventlog::note("reveal+focus main SUPPRESSED (cloaked capture)");
+            return;
+        }
         eventlog::note(&format!("reveal+focus main :: {}", windows_state(self)));
         if let Some(renderer) = &mut self.renderer {
             renderer.request_reveal();
@@ -8038,7 +8078,14 @@ impl ApplicationHandler for App {
         let sz = window.inner_size();
         self.size = (sz.width, sz.height);
         self.window = Some(window.clone());
-        renderer.request_reveal();
+        if self.cloaked_capture {
+            // `Renderer::new` starts with a pending reveal; cancelling it is what
+            // keeps the first present from mapping, uncloaking or focusing.
+            renderer.cloak_and_hide();
+            eventlog::note("main window created for cloaked capture (reveal cancelled)");
+        } else {
+            renderer.request_reveal();
+        }
         self.renderer = Some(renderer);
         self.render();
         self.sync_tray_icon();
@@ -8048,7 +8095,23 @@ impl ApplicationHandler for App {
         if let Some(spec) = self.open_window_spec {
             let spec = self.adjusted_window_spec(spec);
             let backend = self.secondary_backend(spec.key);
-            self.secondary_windows.show(event_loop, &spec, backend);
+            if self.cloaked_capture {
+                // The capture target must not map either: create it hidden,
+                // cancel the renderer's initial pending reveal, and paint it
+                // for the readback only.
+                eventlog::note(&format!(
+                    "create {key} for cloaked capture (reveal cancelled)",
+                    key = spec.key
+                ));
+                self.secondary_windows
+                    .ensure_window(event_loop, &spec, backend, false);
+                if let Some(w) = self.secondary_windows.find_by_key_mut(spec.key) {
+                    w.renderer.cloak_and_hide();
+                    w.window.request_redraw();
+                }
+            } else {
+                self.secondary_windows.show(event_loop, &spec, backend);
+            }
             if spec.key == "mixer" {
                 self.open_mixer_from_playlist();
             }
@@ -8069,7 +8132,14 @@ impl ApplicationHandler for App {
         // The mixer is NOT auto-reopened: it owns a live engine whose stems
         // come from this session's playlist, which starts empty.
         if self.open_window_spec.is_none() {
-            for key in ["parameters", "monitoring", "settings", "help"] {
+            // A cloaked capture reopens nothing: a saved-visible window would
+            // map in front of the owner mid-run.
+            let keys: &[&str] = if self.cloaked_capture {
+                &[]
+            } else {
+                &["parameters", "monitoring", "settings", "help"]
+            };
+            for key in keys {
                 if self.saved_geometry(key).is_some_and(|g| g.visible) {
                     self.pending_window_toggles.push(ToggleRequest {
                         key,
@@ -8640,7 +8710,8 @@ impl ApplicationHandler for App {
             || sync_debug
             || cover_anim
             || reveal_pending
-            || self.screenshot_at.is_some();
+            || self.screenshot_at.is_some()
+            || self.capture_pending();
 
         let now = Instant::now();
         // 1 Hz flight recorder for "the Monitoring window is frozen" reports: the
@@ -8672,11 +8743,17 @@ impl ApplicationHandler for App {
             };
             self.next_frame = now + Duration::from_millis(frame_ms);
             self.pace_budget_ms = frame_ms;
-            if let Some(w) = &self.window {
-                w.request_redraw();
+            if self.cloaked_capture {
+                // A hidden window is never asked to paint, so the screenshots
+                // are driven from here; `request_redraw` would produce nothing.
+                self.pump_cloaked_capture();
+            } else {
+                if let Some(w) = &self.window {
+                    w.request_redraw();
+                }
+                // Keep visible secondary windows (Monitoring spectrum, Mixer meters) alive.
+                self.secondary_windows.request_redraw_all();
             }
-            // Keep visible secondary windows (Monitoring spectrum, Mixer meters) alive.
-            self.secondary_windows.request_redraw_all();
         }
 
         let mut next: Option<Instant> = if animating {
@@ -9158,6 +9235,7 @@ fn main() {
     app.nopaint = nopaint;
     app.screenshot_path = app_screenshot;
     app.screenshot_delay = screenshot_delay;
+    app.cloaked_capture = app.screenshot_path.is_some();
     if drop_probe.is_some() {
         app.drop_probe_report = true;
     }
