@@ -63,3 +63,24 @@ verifies independently before pushing. Both split subagents reported false premi
   not rendering regressions.
 - Remaining for the framework: file-association/installer helpers, `nui::input` extraction, nDeck
   vertical slice.
+
+## OPEN ITEMS at day end (2026-11-29 ~22:05)
+
+1. **CI release v0.2.7 unconfirmed.** Second run (id `46309494380`, tag re-pointed at `4d87242`)
+   was in progress at day end. First run failed at packaging: `avformat-62.dll` missing in
+   `target\release` on the runner despite a green build; cause not yet proven. The re-run carries
+   `cargo:warning=staging runtime DLLs from ... into ...` diagnostics — read those lines first
+   (`gh run view 46309494380 --log`). The new nUI_rust clone + `NUI_RUST_REF` pin step itself worked.
+   If green: installer + portable zip publish automatically to the GitHub release.
+2. **Owner field-test pending:** `dist\SoundAppR-0.2.7-portable.zip` (local, built and smoke-tested)
+   goes to other machines; open player, press M/N, judge cold-GPU delay + white flash.
+   Evidence so far: slowness is pre-existing (old build 3.1 s, new 0.85 s for cold Mixer) and the
+   test machine's RTX 4090 was 93% VRAM-full (22.9/24.5 GB, models loaded). White flash was seen
+   only on the new build; the old-build M-key comparison was never completed.
+3. **Leftovers:** worktree `D:\DEV\soundApp_R_presplit` (pre-split build for A/B, can be removed
+   with `git worktree remove` once the flash question is settled); local branches `split/nui`,
+   `split/nui-demo`; `NUI_RUST_REF` repo variable pins `61732cd` — bump it deliberately on the next
+   release that should pick up newer nUI_rust.
+4. **Fixed along the way:** make-dist smoke test now cloaked (no visible window); make-release
+   `-NoInstaller` summary string-concat bug; build.rs DLL staging creates missing dirs + logs.
+5. Next session starts here, then the nDeck vertical slice.
