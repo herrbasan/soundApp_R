@@ -981,6 +981,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "nui-shell"
+version = "0.1.0"
+dependencies = [
+ "nui",
+ "raw-window-handle",
+ "winit",
+]
+
+[[package]]
 name = "num-derive"
 version = "0.4.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1786,6 +1795,7 @@ version = "0.2.6"
 dependencies = [
  "cpal",
  "nui",
+ "nui-shell",
  "rtrb",
  "winit",
 ]

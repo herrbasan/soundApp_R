@@ -11,6 +11,7 @@ path = "src/main.rs"
 
 [dependencies]
 nui = { path = "../../../nUI_rust/crates/nui" }
+nui-shell = { path = "../../../nUI_rust/crates/nui-shell" }
 winit.workspace = true
 cpal.workspace = true
 rtrb.workspace = true

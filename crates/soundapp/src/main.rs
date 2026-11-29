@@ -13,7 +13,6 @@ mod midi;
 mod mixer;
 mod eventlog;
 mod perf;
-mod single_instance;
 mod tracker;
 mod waveform;
 
@@ -36,10 +35,11 @@ use config::UserConfig;
 use dsp::{DspAnalyzer, DspSnapshot, BANDS};
 use nui::{
     rgb, rgba, BackendKind, ButtonVariant, FontEngine, FontFace, KeyCmd, Length, Rect, Renderer,
-    Scene, TextSystem, Theme, Ui, UiState, WindowManager, WindowSpec, ICON_ADD, ICON_CHECK,
-    ICON_CLOSE, ICON_EQ, ICON_LOOP, ICON_NEXT, ICON_PAUSE, ICON_PLAY, ICON_PREV, ICON_RESTART,
-    ICON_LOCK, ICON_SEARCH, ICON_SETTINGS, ICON_SHUFFLE, ICON_TUNE, ICON_VOLUME,
+    Scene, TextSystem, Theme, Ui, UiState, ICON_ADD, ICON_CHECK, ICON_CLOSE, ICON_EQ, ICON_LOOP,
+    ICON_NEXT, ICON_PAUSE, ICON_PLAY, ICON_PREV, ICON_RESTART, ICON_LOCK, ICON_SEARCH,
+    ICON_SETTINGS, ICON_SHUFFLE, ICON_TUNE, ICON_VOLUME,
 };
+use nui_shell::{WindowManager, WindowSpec};
 
 /// Throttled Monitoring numeric readout. Font layout/measure is the expensive
 /// part of that window, and level numbers are noise when they change every
@@ -508,8 +508,13 @@ struct App {
     config_status: String,
 }
 
+/// Single-instance mutex and pipe name. This exact string is the wire contract
+/// with already-installed builds: a running older player must still recognise a
+/// new launch's hand-off (and vice versa).
+const INSTANCE_KEY: &str = "SoundAppR-single-instance-v1";
+
 /// Phase 1.5 secondary windows (SoundApp `P` / `N` / `M` / `S` / `H`), all undecorated
-/// like the primary window and managed by `nui::WindowManager`.
+/// like the primary window and managed by `nui_shell::WindowManager`.
 const SPEC_PARAMETERS: WindowSpec = WindowSpec {
     key: "parameters",
     title: "SoundApp · Parameters [P]",
@@ -702,7 +707,7 @@ fn reveal_in_explorer(path: &std::path::Path) {
 fn reveal_in_explorer(_path: &std::path::Path) {}
 
 /// The OS "Music" known folder (FOLDERID_Music) — hand FFI in the
-/// single_instance.rs pattern, no new dependencies.
+/// `nui_shell::single_instance` pattern, no new dependencies.
 #[cfg(windows)]
 fn known_music_dir() -> Option<std::path::PathBuf> {
     #[repr(C)]
@@ -1091,14 +1096,14 @@ fn fmt_dt(ms: Option<f64>) -> String {
 /// OS foreground resolved to one of this app's window keys.
 fn os_focus(app: &App) -> Option<&'static str> {
     if let Some(w) = &app.window {
-        if nui::is_foreground(w) {
+        if nui_shell::is_foreground(w) {
             return Some("main");
         }
     }
     app.secondary_windows
         .windows
         .iter()
-        .find(|mw| mw.visible && nui::is_foreground(&mw.window))
+        .find(|mw| mw.visible && nui_shell::is_foreground(&mw.window))
         .map(|mw| mw.key)
 }
 
@@ -4417,7 +4422,7 @@ impl App {
         }
         if let Some(window) = &self.window {
             let _ = window.set_minimized(false);
-            nui::focus_window_now(window);
+            nui_shell::focus_window_now(window);
         }
         self.note_focus("main");
     }
@@ -4426,10 +4431,10 @@ impl App {
     fn sync_tray_icon(&mut self) {
         if self.sw_keep_tray {
             if let Some(window) = &self.window {
-                nui::install_tray_icon(window, 1, "SoundApp R");
+                nui_shell::install_tray_icon(window, 1, "SoundApp R");
             }
         } else {
-            nui::remove_tray_icon();
+            nui_shell::remove_tray_icon();
         }
     }
 
@@ -5475,7 +5480,7 @@ impl App {
         let Some(window) = self.window.as_ref() else {
             return;
         };
-        if let Some(pos) = nui::cursor_position_in_window(window) {
+        if let Some(pos) = nui_shell::cursor_position_in_window(window) {
             self.ui_state.cursor = pos;
         }
     }
@@ -5484,7 +5489,7 @@ impl App {
         if self.ui_state.hovered_file.is_none() {
             return;
         }
-        if !nui::primary_mouse_button_down() {
+        if !nui_shell::primary_mouse_button_down() {
             self.ui_state.set_hovered_file(None);
             return;
         }
@@ -5626,7 +5631,7 @@ impl App {
         if target == "main" {
             if let Some(window) = &self.window {
                 eventlog::note(&format!("restore-focus after={hidden} -> main"));
-                nui::focus_window_now(window);
+                nui_shell::focus_window_now(window);
             }
         } else if let Some(managed) = self
             .secondary_windows
@@ -5635,7 +5640,7 @@ impl App {
             .find(|window| window.key == target)
         {
             eventlog::note(&format!("restore-focus after={hidden} -> {target}"));
-            nui::focus_window_now(&managed.window);
+            nui_shell::focus_window_now(&managed.window);
         }
     }
 
@@ -5939,7 +5944,7 @@ impl App {
                 self.note_focus(key);
                 self.modifiers = ModifiersState::empty();
                 eventlog::note(&format!("focus {key} true :: {}", windows_state(self)));
-                nui::restore_taskbar_group_if_needed();
+                nui_shell::restore_taskbar_group_if_needed();
             }
             // Modifiers can go stale when focus leaves while a modifier is
             // held (Alt+Tab, Win-key, AltGr): the key-up never reaches us, so
@@ -5961,7 +5966,7 @@ impl App {
                 let paced = playing && self.animate;
                 if let Some(w) = self.secondary_windows.find_by_key_mut(key) {
                     w.ui_state.cursor = (position.x as f32, position.y as f32);
-                    nui::update_resize_cursor(&w.window, w.ui_state.cursor, w.size);
+                    nui_shell::update_resize_cursor(&w.window, w.ui_state.cursor, w.size);
                     if !paced || w.ui_state.mouse_down {
                         w.window.request_redraw();
                     }
@@ -6029,7 +6034,7 @@ impl App {
                             ElementState::Pressed => {
                                 // The resize border wins over the header drag:
                                 // both live in the top-left corner region.
-                                if nui::try_start_window_resize(
+                                if nui_shell::try_start_window_resize(
                                     &w.window,
                                     w.ui_state.cursor,
                                     w.size,
@@ -6044,7 +6049,7 @@ impl App {
                                     && w.ui_state.cursor.0 < w.size.0 as f32 - rem * 2.9
                                 {
                                     let win = w.window.clone();
-                                    nui::drag_window_live(&win);
+                                    nui_shell::drag_window_live(&win);
                                 } else {
                                     w.ui_state.on_mouse_press();
                                     w.window.request_redraw();
@@ -8028,8 +8033,8 @@ impl ApplicationHandler for App {
         let (window, mut renderer) =
             Renderer::new(event_loop, attrs, main_backend, self.theme_base());
         renderer.set_label("main");
-        nui::set_window_icon_from_executable(&window, 1);
-        nui::install_taskbar_group(&window);
+        nui_shell::set_window_icon_from_executable(&window, 1);
+        nui_shell::install_taskbar_group(&window);
         let sz = window.inner_size();
         self.size = (sz.width, sz.height);
         self.window = Some(window.clone());
@@ -8196,7 +8201,7 @@ impl ApplicationHandler for App {
                 self.note_focus("main");
                 self.modifiers = ModifiersState::empty();
                 eventlog::note(&format!("focus main true :: {}", windows_state(self)));
-                nui::restore_taskbar_group_if_needed();
+                nui_shell::restore_taskbar_group_if_needed();
             }
             WindowEvent::Focused(false) => {
                 self.modifiers = ModifiersState::empty();
@@ -8234,7 +8239,7 @@ impl ApplicationHandler for App {
                 // Undecorated shell: show the native resize arrow over the 6px edge
                 // band (12px corners) so press and hover agree on what the drag does.
                 if let Some(w) = &self.window {
-                    nui::update_resize_cursor(w, self.ui_state.cursor, self.size);
+                    nui_shell::update_resize_cursor(w, self.ui_state.cursor, self.size);
                 }
                 // While playing with animation on, the 60fps `about_to_wait` timer already
                 // redraws every frame — only force a redraw here for immediate drag feedback
@@ -8276,7 +8281,7 @@ impl ApplicationHandler for App {
                             // Undecorated window: dragging within the 6 px edge band or
                             // the 12 px corners resizes, like a native frame.
                             if let Some(w) = self.window.clone() {
-                                if nui::try_start_window_resize(&w, self.ui_state.cursor, self.size)
+                                if nui_shell::try_start_window_resize(&w, self.ui_state.cursor, self.size)
                                 {
                                     return;
                                 }
@@ -8299,7 +8304,7 @@ impl ApplicationHandler for App {
                                 && self.ui_state.cursor.0 < pw - 72.0 * scale;
                             if drag_zone {
                                 if let Some(w) = self.window.clone() {
-                                    nui::drag_window_live(&w);
+                                    nui_shell::drag_window_live(&w);
                                 }
                             } else {
                                 self.ui_state.on_mouse_press();
@@ -8516,12 +8521,12 @@ impl ApplicationHandler for App {
                 "reveal RETRY {key} waited={waited:.0}ms attempt={attempt}"
             ));
         }
-        match nui::take_tray_action() {
-            Some(nui::TrayAction::Show) => {
+        match nui_shell::take_tray_action() {
+            Some(nui_shell::TrayAction::Show) => {
                 eventlog::note(&format!("tray Show :: {}", windows_state(self)));
                 self.reveal_and_focus_main();
             }
-            Some(nui::TrayAction::Quit) => {
+            Some(nui_shell::TrayAction::Quit) => {
                 eventlog::note("tray Quit");
                 self.quitting = true;
                 self.quit_at = Some(Instant::now());
@@ -8930,15 +8935,19 @@ fn main() {
         && open_window.is_none();
     let mut open_requests: Option<Receiver<String>> = None;
     if exclusive_launch {
-        match single_instance::claim() {
+        match nui_shell::single_instance::claim(INSTANCE_KEY) {
             Ok(true) => {
                 let (sender, receiver) = std::sync::mpsc::channel();
-                single_instance::start_server(sender);
+                nui_shell::single_instance::start_server(INSTANCE_KEY, sender);
                 open_requests = Some(receiver);
             }
             Ok(false) => {
                 let forwarded = file.as_deref().map(PathBuf::from);
-                if !single_instance::forward(forwarded.as_deref()) {
+                let payload = forwarded
+                    .as_deref()
+                    .map(|path| path.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| "\n".to_string());
+                if !nui_shell::single_instance::forward(INSTANCE_KEY, &payload) {
                     eprintln!("[single-instance] running player did not accept the request");
                 }
                 return;
