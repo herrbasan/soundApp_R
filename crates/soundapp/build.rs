@@ -405,6 +405,11 @@ fn main() {
         .to_path_buf();
     let mut destinations = vec![profile_dir.clone()];
     destinations.push(profile_dir.join("deps"));
+    println!(
+        "cargo:warning=staging runtime DLLs from {} into {:?}",
+        ffmpeg_bin.display(),
+        destinations
+    );
 
     let bin_dir = ffmpeg_bin.as_path();
     for dll in RUNTIME_DLLS {
@@ -413,9 +418,11 @@ fn main() {
             panic!("required FFmpeg runtime DLL missing: {}", src.display());
         }
         for dest_dir in &destinations {
-            if !dest_dir.exists() {
-                continue;
-            }
+            // Create, don't skip: a missing destination dir must not silently
+            // produce a release with no runtime DLLs (CI v0.2.7 failure).
+            std::fs::create_dir_all(dest_dir).unwrap_or_else(|e| {
+                panic!("failed to create {}: {e}", dest_dir.display())
+            });
             let dest = dest_dir.join(dll);
             // Skip the copy when the destination is already byte-identical, so a
             // rebuild does not churn file mtimes (and thus downstream relinks).
@@ -435,9 +442,9 @@ fn main() {
             panic!("required FluidSynth runtime DLL missing: {}", src.display());
         }
         for dest_dir in &destinations {
-            if !dest_dir.exists() {
-                continue;
-            }
+            std::fs::create_dir_all(dest_dir).unwrap_or_else(|e| {
+                panic!("failed to create {}: {e}", dest_dir.display())
+            });
             let dest = dest_dir.join(dll);
             if files_identical(&src, &dest) {
                 continue;

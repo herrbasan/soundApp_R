@@ -74,7 +74,7 @@ $lines = foreach ($file in $files) {
     "$hash  $(Split-Path -Leaf $file)"
 }
 [System.IO.File]::WriteAllLines($sums, $lines, (New-Object System.Text.UTF8Encoding $false))
-$files += $sums
+$files = @($files) + $sums
 
 Write-Output "release $Version ready:"
 foreach ($file in $files) {

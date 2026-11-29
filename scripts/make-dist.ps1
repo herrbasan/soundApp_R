@@ -146,8 +146,11 @@ Run: soundapp_r.exe   (double-click; no console window opens)
 if (-not $NoSmokeTest) {
     $out = Join-Path $env:TEMP 'dist-smoke-out.txt'
     $err = Join-Path $env:TEMP 'dist-smoke-err.txt'
+    # --screenshot keeps the run fully cloaked: no window, no focus steal,
+    # safe on a machine the owner is actively using (and on headless runners).
+    $smokeShot = Join-Path $env:TEMP 'dist-smoke.png'
     $p = Start-Process -FilePath (Join-Path $dist 'soundapp_r.exe') `
-        -ArgumentList '--seconds', '3', '--silence' `
+        -ArgumentList '--seconds', '3', '--silence', '--screenshot', $smokeShot `
         -WorkingDirectory $dist `
         -RedirectStandardOutput $out -RedirectStandardError $err -PassThru -Wait
     $stdout = Get-Content $out -Raw
