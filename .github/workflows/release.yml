@@ -20,6 +20,19 @@ jobs:
         with:
           fetch-depth: 0
 
+      - name: Check out nUI_rust (path dependency)
+        shell: pwsh
+        run: |
+          $nuiRef = "${{ vars.NUI_RUST_REF }}"
+          git clone https://github.com/herrbasan/nUI_rust ../nUI_rust
+          if ($LASTEXITCODE -ne 0) { throw "nUI_rust clone failed: $LASTEXITCODE" }
+          if (-not [string]::IsNullOrWhiteSpace($nuiRef)) {
+            git -C ../nUI_rust fetch --depth 1 origin $nuiRef
+            git -C ../nUI_rust checkout $nuiRef
+            if ($LASTEXITCODE -ne 0) { throw "nUI_rust checkout failed: $LASTEXITCODE" }
+          }
+          git --no-pager -C ../nUI_rust log --oneline -1
+
       - uses: dtolnay/rust-toolchain@stable
 
       - uses: actions/cache@v4

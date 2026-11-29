@@ -10,7 +10,7 @@ name = "soundapp_r"
 path = "src/main.rs"
 
 [dependencies]
-nui = { path = "../nui" }
+nui = { path = "../../../nUI_rust/crates/nui" }
 winit.workspace = true
 cpal.workspace = true
 rtrb.workspace = true
