@@ -66,12 +66,13 @@ verifies independently before pushing. Both split subagents reported false premi
 
 ## OPEN ITEMS at day end (2026-11-29 ~22:05)
 
-1. **CI release v0.2.7 unconfirmed.** Second run (id `46309494380`, tag re-pointed at `4d87242`)
-   was in progress at day end. First run failed at packaging: `avformat-62.dll` missing in
-   `target\release` on the runner despite a green build; cause not yet proven. The re-run carries
-   `cargo:warning=staging runtime DLLs from ... into ...` diagnostics — read those lines first
-   (`gh run view 46309494380 --log`). The new nUI_rust clone + `NUI_RUST_REF` pin step itself worked.
-   If green: installer + portable zip publish automatically to the GitHub release.
+1. **RESOLVED (2026-11-30): CI release v0.2.7 is green and published** (run `46409839414`, tag at
+   `bbe8751`): installer + portable zip + SHA256SUMS on the GitHub release. Root cause of the
+   packaging failure, proven by the logged OUT_DIR: the runner's newer Cargo nests build-script
+   output as `build/<pkg>/<hash>/out`, while the older local Cargo uses `build/<pkg>-<hash>/out` —
+   a fixed up-3 parent count therefore landed in `target/release/build` on the runner. Fix:
+   build.rs finds the ancestor directory named after `PROFILE` instead of counting parents.
+   The nUI_rust clone + `NUI_RUST_REF` pin worked from the first run.
 2. **Owner field-test pending:** `dist\SoundAppR-0.2.7-portable.zip` (local, built and smoke-tested)
    goes to other machines; open player, press M/N, judge cold-GPU delay + white flash.
    Evidence so far: slowness is pre-existing (old build 3.1 s, new 0.85 s for cold Mixer) and the
