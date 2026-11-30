@@ -73,15 +73,13 @@ verifies independently before pushing. Both split subagents reported false premi
    a fixed up-3 parent count therefore landed in `target/release/build` on the runner. Fix:
    build.rs finds the ancestor directory named after `PROFILE` instead of counting parents.
    The nUI_rust clone + `NUI_RUST_REF` pin worked from the first run.
-2. **Owner field-test pending:** `dist\SoundAppR-0.2.7-portable.zip` (local, built and smoke-tested)
-   goes to other machines; open player, press M/N, judge cold-GPU delay + white flash.
-   Evidence so far: slowness is pre-existing (old build 3.1 s, new 0.85 s for cold Mixer) and the
-   test machine's RTX 4090 was 93% VRAM-full (22.9/24.5 GB, models loaded). White flash was seen
-   only on the new build; the old-build M-key comparison was never completed.
-3. **Leftovers:** worktree `D:\DEV\soundApp_R_presplit` (pre-split build for A/B, can be removed
-   with `git worktree remove` once the flash question is settled); local branches `split/nui`,
-   `split/nui-demo`; `NUI_RUST_REF` repo variable pins `61732cd` — bump it deliberately on the next
-   release that should pick up newer nUI_rust.
+2. **RESOLVED (2026-11-30): owner field-test passed.** 0.2.7 on other machines behaves as before.
+   The slow cold-GPU window opening is a **low-VRAM artifact** (test box was 93% VRAM-full with
+   models), not a regression. White flash was only ever observed under that pressure; none reported
+   on healthy machines. Refactor is owner-verified working.
+3. **RESOLVED:** comparison worktree `D:\DEV\soundApp_R_presplit` removed, `split/nui` /
+   `split/nui-demo` branches deleted. `NUI_RUST_REF` repo variable still pins `61732cd` — bump it
+   deliberately on the next release that should pick up newer nUI_rust.
 4. **Fixed along the way:** make-dist smoke test now cloaked (no visible window); make-release
    `-NoInstaller` summary string-concat bug; build.rs DLL staging creates missing dirs + logs.
 5. Next session starts here, then the nDeck vertical slice.
