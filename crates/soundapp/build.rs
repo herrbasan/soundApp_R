@@ -396,19 +396,22 @@ fn main() {
     println!("cargo:rustc-link-lib=dylib=libfluidsynth-3");
 
     // --- Stage the FFmpeg runtime DLLs next to the produced binaries ------------
-    // OUT_DIR = target/<profile>/build/<pkg>-<hash>/out → up three is target/<profile>.
+    // Find the target/<profile> ancestor instead of counting parents: the CI
+    // runner's OUT_DIR layout put a fixed up-3 into target/release/build, which
+    // silently staged the runtime DLLs where make-dist never looks (v0.2.7).
+    let profile = std::env::var("PROFILE").expect("PROFILE not set for build script");
     let profile_dir = out_dir
-        .parent()
-        .and_then(Path::parent)
-        .and_then(Path::parent)
-        .expect("unexpected OUT_DIR layout")
+        .ancestors()
+        .find(|p| p.file_name().is_some_and(|n| n.to_string_lossy() == profile))
+        .unwrap_or_else(|| panic!("no '{profile}' ancestor in OUT_DIR {}", out_dir.display()))
         .to_path_buf();
     let mut destinations = vec![profile_dir.clone()];
     destinations.push(profile_dir.join("deps"));
     println!(
-        "cargo:warning=staging runtime DLLs from {} into {:?}",
+        "cargo:warning=staging runtime DLLs from {} into {:?} (OUT_DIR = {})",
         ffmpeg_bin.display(),
-        destinations
+        destinations,
+        out_dir.display()
     );
 
     let bin_dir = ffmpeg_bin.as_path();
