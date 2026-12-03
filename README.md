@@ -19,12 +19,20 @@ Native Rust audio player built on **[nUI_rust](https://github.com/herrbasan/nUI_
 
 ## Build & Run
 
+The normal build is **fully local** and builds every `nUI_rust` workspace member plus the player:
+
 ```powershell
-git clone https://github.com/herrbasan/nUI_rust ..\nUI_rust   # once, next to this repo (path dependency)
-cargo build --release
-.\target\release\soundapp_r.exe          # player (default file: Y:\Test Files\Murr_01.mp3)
-# component playground: cd ..\nUI_rust; cargo run -p nui-demo --release
+# Once only: keep nUI_rust next to soundApp_R and download the pinned native deps.
+git clone https://github.com/herrbasan/nUI_rust ..\nUI_rust
+.\scripts\prepare-ci-deps.ps1
+
+# Every build: no environment variables or manual setup needed.
+.\scripts\build-local.ps1
 ```
+
+The resulting binaries are `..\nUI_rust\target\release\nui_demo.exe` and `target\release\soundapp_r.exe`. `scripts\local-env.ps1` supplies the FFmpeg/SoundFont paths from `.deps\release`; existing `SOUNDAPP_FFMPEG_*` and `SOUNDAPP_SOUNDFONT` overrides still win.
+
+For a plain `cargo run/build`, clone `nUI_rust` next to this repo as above. Cargo resolves the player and shell through relative path dependencies.
 
 Portable user state lives beside the executable: `user.json`; MIDI SoundFonts (`.sf2`/`.sf3`) are loaded from the sibling `soundfonts\` folder. When that directory is not writable (a normal Program Files install), state moves to `%APPDATA%\SoundAppR\user.json`, SoundFonts are read from both `%APPDATA%\SoundAppR\soundfonts\` and the bundled `soundfonts\` folder, and **Parameters → Open Soundfonts Folder** opens the writable AppData folder.
 
@@ -40,11 +48,13 @@ Two diagnostic logs sit beside `user.json`, both truncated per session:
 ### Windows Release
 
 ```powershell
-.\scripts\make-release.ps1 -Version 0.2.1
-# optional: -Publish creates the matching GitHub release with gh
+.\scripts\build-local.ps1 -Package           # build both repos + installer + portable ZIP
+.\scripts\build-local.ps1 -Package -Publish  # the same, then publish to GitHub
 ```
 
-The release command builds the player, assembles the portable distribution, compiles the Inno Setup installer, creates the portable ZIP, and writes `dist\SHA256SUMS.txt`. It requires Inno Setup 6 (`ISCC_PATH` may point at the compiler). The installer defaults to a per-machine Program Files installation (elevation requested); `/CURRENTUSER` installs per user under Local AppData instead, with associations in HKCU. Both modes register SoundApp in Explorer's **Open with** list and Windows **Default apps**; neither forcibly replaces existing defaults. Choose SoundApp as the default in Windows Settings to use the bundled per-format icons.
+For a daily-test build, use the local commands above: Cargo and native caches persist, and the machine's full CPU allocation is available. `-Publish` uses the version in `crates\soundapp\Cargo.toml` and creates or updates the matching `v*` GitHub release.
+
+`scripts\make-release.ps1` remains the lower-level packaging command. Both it and `build-local.ps1` load `scripts\local-env.ps1`, so no manual FFmpeg/SoundFont environment setup is required. Packaging compiles the Inno Setup installer, creates the portable ZIP, writes `dist\SHA256SUMS.txt`, and runs a fully cloaked standalone smoke test. It requires Inno Setup 6 (`ISCC_PATH` may point at the compiler). The installer defaults to a per-machine Program Files installation (elevation requested); `/CURRENTUSER` installs per user under Local AppData instead, with associations in HKCU. Both modes register SoundApp in Explorer's **Open with** list and Windows **Default apps**; neither forcibly replaces existing defaults. Choose SoundApp as the default in Windows Settings to use the bundled per-format icons.
 
 Pushing a `v*` tag runs [`.github/workflows/release.yml`](.github/workflows/release.yml) on Windows and publishes the installer, portable ZIP, and checksums. CI downloads the pinned FFmpeg/SoundFont bundle from the `deps-v1` release via `scripts\prepare-ci-deps.ps1`, and clones `nUI_rust` next to the checkout (the player depends on it by relative path). Set the repository variable **`NUI_RUST_REF`** to a commit SHA or tag to pin the exact nUI_rust revision a release is built against; unset means current `master`.
 

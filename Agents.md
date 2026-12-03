@@ -64,6 +64,10 @@ soundApp_R/
   README.md               # User-facing documentation
   docs/                   # Feasibility, rendering options, native UI exploration, measured findings
   scripts/                # PowerShell 5.1 benchmark/release harnesses (ASCII-only)
+                          #   build-local.ps1 = one-command local release build of every nUI_rust
+                          #   workspace member + soundapp; -Package adds installer/ZIP, -Publish uploads.
+                          #   local-env.ps1 = shared sibling-nUI + pinned FFmpeg/SoundFont detection;
+                          #   dot-sourced by build-local.ps1 and make-release.ps1 (env overrides win).
   installer/              # Inno Setup installer, icon assets mapping, association generator
   .github/workflows/      # Tag-driven Windows release build (clones nUI_rust as sibling)
   crates/
