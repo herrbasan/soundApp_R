@@ -39,7 +39,12 @@ use nui::{
     ICON_NEXT, ICON_PAUSE, ICON_PLAY, ICON_PREV, ICON_RESTART, ICON_LOCK, ICON_SEARCH,
     ICON_SETTINGS, ICON_SHUFFLE, ICON_TUNE, ICON_VOLUME,
 };
-use nui_shell::{WindowManager, WindowSpec};
+use nui_shell::{FramePacing, FrameTicker, WindowManager, WindowSpec};
+
+/// Ticker wake, delivered through the winit user-event queue.
+enum AppEvent {
+    FrameTick,
+}
 
 /// Throttled Monitoring numeric readout. Font layout/measure is the expensive
 /// part of that window, and level numbers are noise when they change every
@@ -333,9 +338,15 @@ struct App {
     mon_frames: u32,
     mon_samples: u64,
     mon_log: Instant,
+    /// High-rate frame budget in ms: 16 by default, or the `--fps` cadence.
+    /// Base playback runs at `BASE_FRAME_MS` instead.
     frame_ms: u64,
     nopaint: bool,
-    next_frame: Instant,
+    /// Configured high-rate pacing (`Vsync` unless `--fps` overrides it).
+    high_pacing: FramePacing,
+    /// Paced frames come from this thread, and only while it is active. Always
+    /// present: production wakes the event loop, tests pass an inactive ticker.
+    ticker: FrameTicker,
     quitting: bool,
     /// Pending interactive open: (request instant, file label) until the
     /// decoder publishes the track's metadata — the file-open measurement.
@@ -884,18 +895,19 @@ fn cover_view_buffer(view: &CoverView) -> (u32, u32, Vec<u8>) {
     }
 }
 
-/// Ease-out cubic: fast at the start, settling gently at the end.
-fn ease_out_cubic(x: f32) -> f32 {
-    let x = x.clamp(0.0, 1.0);
-    1.0 - (1.0 - x).powi(3)
-}
+/// Reserved animation target for the app-owned cover crossfade. The id is
+/// deliberately out of the widget range so a widget channel can never alias it.
+const COVER_FADE_OBJECT: nui::anim::ObjectId = nui::anim::ObjectId(0x00C0_FFEE);
+const COVER_FADE_PROGRESS: nui::anim::Prop<f32> = nui::anim::Prop::new(0);
 
 /// One cover transition: the outgoing view fading into the incoming view
-/// over [`COVER_FADE_SECS`], with ease-out pacing.
+/// over [`COVER_FADE_SECS`]. Progress lives in the `nui-anim` engine (eased
+/// there), so the fade needs no clock of its own and keeps the ticker awake
+/// only while it actually runs.
 struct CoverFade {
     old: CoverView,
     new: CoverView,
-    started: Instant,
+    progress: nui::anim::Channel<f32>,
 }
 
 /// Straight-alpha crossfade of two 128x128 RGBA views. Mismatched sizes
@@ -3361,6 +3373,8 @@ impl App {
         quit_at: Option<Instant>,
         prefer_backend: BackendKind,
         font_engine: FontEngine,
+        ticker: FrameTicker,
+        high_pacing: FramePacing,
         config: UserConfig,
     ) -> Self {
         let mixer_stems = default_mixer_stems();
@@ -3478,9 +3492,13 @@ impl App {
             mon_frames: 0,
             mon_samples: 0,
             mon_log: Instant::now(),
-            frame_ms: 16,
+            frame_ms: match high_pacing {
+                FramePacing::FixedFps(f) => (1000.0 / f).round().max(1.0) as u64,
+                FramePacing::Vsync => 16,
+            },
             nopaint: false,
-            next_frame: Instant::now(),
+            high_pacing,
+            ticker,
             quitting: false,
             open_pending: None,
             last_frame_at: None,
@@ -3662,6 +3680,11 @@ impl App {
             }
         }
     }
+
+    /// Base-playback cadence: the player only needs ~15 Hz for its progress bar
+    /// and MM:SS text, so idle playback must not burn a full-rate clock.
+    const BASE_FRAME_MS: u64 = 66;
+    const BASE_PACING: FramePacing = FramePacing::FixedFps(1000.0 / 66.0);
 
     /// Logical dimensions of the minimalist player window.
     const WIDTH: f64 = 480.0;
@@ -4195,31 +4218,63 @@ impl App {
             .clone()
             .unwrap_or_else(|| CoverView::Default(has_track));
         if old_view == new_view {
-            self.cover_fade = None;
+            // Nothing to cross over. Any in-flight fade is abandoned here, or
+            // its live channel would keep the ticker awake for a dead fade.
+            self.abandon_cover_fade();
             self.cover_resting = Some(new_view);
             return;
         }
+        let progress = self
+            .ui_state
+            .anim
+            .channel(COVER_FADE_OBJECT, COVER_FADE_PROGRESS);
+        self.ui_state.anim.set(progress, 0.0);
+        self.ui_state.anim.toward(
+            progress,
+            1.0,
+            COVER_FADE_SECS,
+            nui::anim::Ease::power2().out(),
+        );
         self.cover_fade = Some(CoverFade {
             old: old_view,
             new: new_view,
-            started: Instant::now(),
+            progress,
         });
     }
 
+    /// Drop an in-flight fade and free its channel, so the engine (and the
+    /// ticker driven by `UiState::is_animating`) goes idle with no fade.
+    fn abandon_cover_fade(&mut self) {
+        if let Some(f) = self.cover_fade.take() {
+            self.ui_state.anim.release(f.progress);
+        }
+    }
+
     /// Advance the cover crossfade one frame: composite old→new at the eased
-    /// elapsed fraction into the resting view (build_scene uploads resting to
+    /// engine value into the resting view (build_scene uploads resting to
     /// the scene's image slot). The composite becomes `cover_resting`, so a
     /// track change mid-fade starts the next transition from what is on
     /// screen.
     fn step_cover_fade(&mut self) {
-        let Some(f) = self.cover_fade.as_ref() else { return };
-        let raw = f.started.elapsed().as_secs_f32() / COVER_FADE_SECS;
-        if raw >= 1.0 {
-            let done = self.cover_fade.take().unwrap();
-            self.cover_resting = Some(done.new);
+        let Some(f) = self.cover_fade.as_ref() else {
+            return;
+        };
+        let (old, new, progress) = (f.old.clone(), f.new.clone(), f.progress);
+        // `toward` eased the channel itself; the value is already the eased
+        // old→new fraction. A live `CoverFade` always owns a live channel, so
+        // a missing value means the fade and the engine were desynchronised.
+        let t = self
+            .ui_state
+            .anim
+            .value(progress)
+            .expect("cover fade channel released while the fade was still live");
+        if t >= 1.0 {
+            self.cover_fade = None;
+            self.ui_state.anim.release(progress);
+            self.cover_resting = Some(new);
             return;
         }
-        let buf = blend_covers(&f.old, &f.new, ease_out_cubic(raw));
+        let buf = blend_covers(&old, &new, t);
         self.cover_resting = Some(CoverView::Image(buf));
     }
 
@@ -8026,7 +8081,36 @@ fn fmt_time(secs: f64) -> String {
     format!("{}:{:02}", s / 60, s % 60)
 }
 
-impl ApplicationHandler for App {
+impl ApplicationHandler<AppEvent> for App {
+    fn user_event(&mut self, _event_loop: &ActiveEventLoop, event: AppEvent) {
+        match event {
+            AppEvent::FrameTick => {
+                // The tick may race a deactivation in `about_to_wait`; a repeat
+                // is cheaper than a stale animation frame.
+                if self.ticker.is_active() {
+                    if self.cloaked_capture {
+                        // A hidden window is never asked to paint, so the
+                        // screenshot frames are pumped from the tick.
+                        self.pump_cloaked_capture();
+                    } else {
+                        if let Some(w) = &self.window {
+                            w.request_redraw();
+                        }
+                        // Keep visible secondary windows (Monitoring spectrum,
+                        // Mixer meters) alive.
+                        self.secondary_windows.request_redraw_all();
+                    }
+                }
+                // Ack last, never first: `pending` then covers the frame work,
+                // so the ticker cannot re-queue a tick while this frame
+                // renders. That leaves winit's queue empty between frames,
+                // which is the only state in which it emits `about_to_wait`
+                // (quit check, control flow, ticker activation, pacing).
+                self.ticker.ack_tick();
+            }
+        }
+    }
+
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
         if self.window.is_some() {
             return;
@@ -8731,44 +8815,31 @@ impl ApplicationHandler for App {
             self.mon_samples = 0;
             self.mon_log = now;
         }
-        if animating && now >= self.next_frame {
-            // Low-footprint cadence: the base player only needs ~15 fps for its
-            // progress bar and MM:SS text; full-rate only while a DSP window is up.
-            let dsp_open = self.secondary_windows.is_visible("monitoring")
-                || self.secondary_windows.is_visible("mixer");
-            let frame_ms = if pending_meta || dsp_open || ui_anim || file_drag || sync_debug || cover_anim {
-                self.frame_ms
-            } else {
-                66
-            };
-            self.next_frame = now + Duration::from_millis(frame_ms);
-            self.pace_budget_ms = frame_ms;
-            if self.cloaked_capture {
-                // A hidden window is never asked to paint, so the screenshots
-                // are driven from here; `request_redraw` would produce nothing.
-                self.pump_cloaked_capture();
-            } else {
-                if let Some(w) = &self.window {
-                    w.request_redraw();
-                }
-                // Keep visible secondary windows (Monitoring spectrum, Mixer meters) alive.
-                self.secondary_windows.request_redraw_all();
-            }
-        }
-
-        let mut next: Option<Instant> = if animating {
-            Some(self.next_frame)
+        // Full rate only while something demands it: a loading track, a DSP
+        // window, a widget transition, a drag, the sync debug overlay or a
+        // cover crossfade. Base playback runs at ~15 Hz instead.
+        let dsp_open = self.secondary_windows.is_visible("monitoring")
+            || self.secondary_windows.is_visible("mixer");
+        let high_rate =
+            pending_meta || dsp_open || ui_anim || file_drag || sync_debug || cover_anim;
+        // Cadence changes in place: `set_pacing` is a no-op when the demand did
+        // not change, so this costs one compare per loop idle pass.
+        self.ticker.set_pacing(if high_rate {
+            self.high_pacing
         } else {
-            None
+            Self::BASE_PACING
+        });
+        self.ticker.set_active(animating);
+        self.pace_budget_ms = if high_rate {
+            self.frame_ms
+        } else {
+            Self::BASE_FRAME_MS
         };
-        if let Some(q) = self.quit_at {
-            next = Some(match next {
-                Some(n) if n < q => n,
-                _ => q,
-            });
-        }
-        match next {
-            Some(t) => event_loop.set_control_flow(ControlFlow::WaitUntil(t)),
+
+        // Frames come from the ticker thread; the loop itself only waits. The
+        // only deadline of its own is the `--seconds` auto-quit.
+        match self.quit_at {
+            Some(q) => event_loop.set_control_flow(ControlFlow::WaitUntil(q)),
             None => event_loop.set_control_flow(ControlFlow::Wait),
         }
     }
@@ -8852,7 +8923,9 @@ fn main() {
     let mut animate = true;
     let mut nopaint = false;
     let mut seconds: Option<f64> = None;
-    let mut fps: f64 = 60.0;
+    // No `--fps` means compositor-synced pacing; an explicit value locks a
+    // fixed cadence instead.
+    let mut fps: Option<f64> = None;
     let mut backend = BackendKind::Gpu;
     let mut backend_locked = false;
     let mut font_engine = FontEngine::Swash;
@@ -8930,7 +9003,7 @@ fn main() {
                 }
             }
             "--seconds" => seconds = args.next().and_then(|v| v.parse().ok()),
-            "--fps" => fps = args.next().and_then(|v| v.parse().ok()).unwrap_or(60.0),
+            "--fps" => fps = Some(args.next().and_then(|v| v.parse().ok()).unwrap_or(60.0)),
             "--screenshot" => app_screenshot = args.next(),
             // `--drop-probe <mixer|add|replace> <path[;path…]>` replays one drop
             // through the real handler — drag-and-drop comes in over OLE and
@@ -9210,11 +9283,33 @@ fn main() {
         }
     };
 
-    let event_loop = EventLoop::new().unwrap();
+    let event_loop = EventLoop::<AppEvent>::with_user_event().build().unwrap();
     event_loop.set_control_flow(ControlFlow::Wait);
+    // High-rate pacing: compositor-synced unless `--fps` pins a fixed cadence.
+    let high_pacing = match fps {
+        Some(f) if f.is_finite() && f > 0.0 => FramePacing::FixedFps(f),
+        Some(f) => {
+            eprintln!("[poc] --fps {f} is not a finite fps > 0 - using compositor vsync");
+            FramePacing::Vsync
+        }
+        None => FramePacing::Vsync,
+    };
+    let proxy = event_loop.create_proxy();
+    let ticker = FrameTicker::start(high_pacing, move || {
+        proxy.send_event(AppEvent::FrameTick).is_ok()
+    });
     let quit_at = seconds.map(|s| Instant::now() + Duration::from_secs_f64(s));
     println!("[poc] config: {}", UserConfig::path().display());
-    let mut app = App::new(audio, animate, quit_at, backend, font_engine, cfg);
+    let mut app = App::new(
+        audio,
+        animate,
+        quit_at,
+        backend,
+        font_engine,
+        ticker,
+        high_pacing,
+        cfg,
+    );
     app.open_requests = open_requests;
     app.backend_locked = backend_locked;
     // Push the initial UI state into the engine (gain + the full parameter set).
@@ -9228,9 +9323,6 @@ fn main() {
     // collects its sibling folder and starts at the matched index.
     if let Some(path) = startup_path {
         app.open_path(path, false, true);
-    }
-    if fps > 0.0 {
-        app.frame_ms = (1000.0 / fps).round().max(1.0) as u64;
     }
     app.nopaint = nopaint;
     app.screenshot_path = app_screenshot;
@@ -9592,12 +9684,16 @@ mod params_tests {
     }
 
     fn test_app() -> App {
+        // A real, permanently inactive ticker: the app always owns one, only
+        // production gives it an event-loop wake.
         App::new(
             None,
             false,
             None,
             BackendKind::Gpu,
             FontEngine::Swash,
+            FrameTicker::start(FramePacing::Vsync, || true),
+            FramePacing::Vsync,
             UserConfig::default(),
         )
     }
@@ -9666,12 +9762,22 @@ mod params_tests {
         let cover = (side, side, vec![7u8; (side as usize) * (side as usize) * 4]);
         app.begin_cover_fade(Some(cover.clone()));
         assert!(app.cover_fade.is_some());
-        // Backdate the start so the next step completes the transition.
-        if let Some(f) = &mut app.cover_fade {
-            f.started = Instant::now() - Duration::from_secs(1);
+        assert!(
+            app.ui_state.is_animating(),
+            "the fade did not arm the animation engine"
+        );
+        // Drive the engine the way a frame would: tick until the tween has run
+        // past COVER_FADE_SECS.
+        let ticks = (COVER_FADE_SECS * 60.0).ceil() as usize + 4;
+        for _ in 0..ticks {
+            app.ui_state.anim.tick(1.0 / 60.0);
         }
         app.step_cover_fade();
         assert!(app.cover_fade.is_none());
+        assert!(
+            !app.ui_state.is_animating(),
+            "a finished fade left the engine (and so the ticker) awake"
+        );
         let px = match app.cover_resting.clone().expect("resting cover") {
             CoverView::Image(px) => px,
             other => panic!("expected the art view, got {other:?}"),
@@ -9681,12 +9787,86 @@ mod params_tests {
         // Fading back to the default tile rests on the baked default view
         // (background + icon), never on an empty slot.
         app.begin_cover_fade(None);
-        if let Some(f) = &mut app.cover_fade {
-            f.started = Instant::now() - Duration::from_secs(1);
+        for _ in 0..ticks {
+            app.ui_state.anim.tick(1.0 / 60.0);
         }
         app.step_cover_fade();
         assert!(app.cover_fade.is_none());
         assert!(matches!(app.cover_resting, Some(CoverView::Default(_))));
+        assert!(!app.ui_state.is_animating());
+    }
+
+    #[test]
+    fn cover_fade_blends_midway_between_the_views() {
+        let mut app = test_app();
+        let side = COVER_TILE_SIDE as usize;
+        let solid = |r: u8, g: u8, b: u8| {
+            let mut v = vec![0u8; side * side * 4];
+            for px in v.chunks_exact_mut(4) {
+                px.copy_from_slice(&[r, g, b, 255]);
+            }
+            v
+        };
+        app.cover_resting = Some(CoverView::Image(solid(255, 0, 0)));
+        app.begin_cover_fade(Some((COVER_TILE_SIDE, COVER_TILE_SIDE, solid(0, 0, 255))));
+        // A third of the fade: eased cubic-out so the mix is already well past
+        // halfway, but neither endpoint.
+        for _ in 0..((COVER_FADE_SECS / 3.0) * 60.0) as usize {
+            app.ui_state.anim.tick(1.0 / 60.0);
+        }
+        app.step_cover_fade();
+        let px = match app.cover_resting.clone().expect("resting cover") {
+            CoverView::Image(px) => px,
+            other => panic!("expected a blended view, got {other:?}"),
+        };
+        assert_eq!(px.len(), side * side * 4);
+        let (r, _, b) = (px[0], px[1], px[2]);
+        assert!(r > 0 && r < 255 && b > 0 && b < 255, "not a blend: {r},{b}");
+        assert_eq!(px[3], 255);
+    }
+
+    #[test]
+    fn cover_fade_to_the_resting_view_releases_the_channel() {
+        let mut app = test_app();
+        let side = COVER_TILE_SIDE;
+        let cover = (side, side, vec![9u8; (side as usize) * (side as usize) * 4]);
+        app.begin_cover_fade(Some(cover.clone()));
+        assert!(app.ui_state.is_animating());
+        // The scene already shows what the fade is heading to (e.g. a duplicate
+        // metadata publish): the fade must be dropped, not left running.
+        app.cover_resting = Some(CoverView::Image(cover.2.clone()));
+        app.begin_cover_fade(Some(cover.clone()));
+        assert!(app.cover_fade.is_none());
+        assert!(
+            !app.ui_state.is_animating(),
+            "an abandoned fade kept its channel alive"
+        );
+    }
+
+    #[test]
+    fn cover_fade_restarts_from_the_on_screen_composite() {
+        let mut app = test_app();
+        let side = COVER_TILE_SIDE as usize;
+        let solid = |v: u8| vec![v; side * side * 4];
+        app.cover_resting = Some(CoverView::Image(solid(10)));
+        app.begin_cover_fade(Some((COVER_TILE_SIDE, COVER_TILE_SIDE, solid(200))));
+        for _ in 0..((COVER_FADE_SECS / 2.0) * 60.0) as usize {
+            app.ui_state.anim.tick(1.0 / 60.0);
+        }
+        app.step_cover_fade();
+        let midway = match app.cover_resting.clone().expect("resting cover") {
+            CoverView::Image(px) => px,
+            other => panic!("expected a blended view, got {other:?}"),
+        };
+        // A second track arrives mid-fade: the next transition starts from the
+        // composite on screen, never from the original old view.
+        app.begin_cover_fade(Some((COVER_TILE_SIDE, COVER_TILE_SIDE, solid(0))));
+        let old = app.cover_fade.as_ref().expect("fade").old.clone();
+        match old {
+            CoverView::Image(px) => assert_eq!(px, midway),
+            other => panic!("expected the on-screen composite as old, got {other:?}"),
+        }
+        assert!(app.ui_state.is_animating());
     }
 
     #[test]

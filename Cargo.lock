@@ -973,12 +973,17 @@ dependencies = [
  "glow",
  "glutin",
  "glutin-winit",
+ "nui-anim",
  "raw-window-handle",
  "softbuffer",
  "swash",
  "tiny-skia 0.12.0",
  "winit",
 ]
+
+[[package]]
+name = "nui-anim"
+version = "0.1.0"
 
 [[package]]
 name = "nui-shell"
@@ -1791,7 +1796,7 @@ dependencies = [
 
 [[package]]
 name = "soundapp"
-version = "0.2.6"
+version = "0.2.7"
 dependencies = [
  "cpal",
  "nui",

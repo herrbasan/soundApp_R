@@ -149,8 +149,9 @@ soundApp_R/
    - The release exe is GUI-subsystem: PowerShell captures via pipes (`$out = & exe` returns immediately for GUI children — use `Start-Process -RedirectStandardOutput` or `scripts/measure.ps1`). Field timings land in `perf_log.txt` next to `user.json` regardless.
 6. **Zero Idle CPU & Bounded Repaint Loop:**
    - Event-driven (`ControlFlow::Wait`) when static (`0.0%` CPU).
-   - When animating, gate `window.request_redraw()` strictly on `Instant::now() >= self.next_frame` before returning `ControlFlow::WaitUntil(self.next_frame)`. Never call `request_redraw()` unconditionally inside `about_to_wait`.
-   - Playing with only the player visible repaints at ~15 Hz (`66 ms`); Monitoring/Mixer visible → 60 Hz.
+   - **Frames come only from `nui_shell::FrameTicker`** (2026-12-03, replaces the `next_frame`/`WaitUntil` timer). The app owns the ticker (`App::ticker`), wakes it through `AppEvent::FrameTick` (`EventLoop::<AppEvent>::with_user_event`), and `user_event` requests main + visible secondary redraws (or `pump_cloaked_capture`) only while the ticker is still active, then `ack_tick()` **last** so `pending` covers the frame work and winit's queue empties between frames.
+   - `about_to_wait` only decides demand: `ticker.set_pacing(high or BASE_PACING)` then `ticker.set_active(animating)`, and `ControlFlow::WaitUntil` only for the `--seconds` auto-quit. Never call `request_redraw()` unconditionally inside `about_to_wait`.
+   - Cadence: `Vsync` (compositor-locked) by default, `FixedFps(fps)` with an explicit `--fps`; `set_pacing` switches in place without restarting the thread. Playing with only the player visible runs `BASE_PACING` ~15 Hz (`66 ms`); Monitoring/Mixer visible, a pending load, widget transitions, a file drag, the sync-debug overlay or a cover crossfade → high rate.
 7. **Startup latency is a feature, and the first frame must not flash:**
    - FFmpeg audio decoders always open with `threads = 1` (development_plan §3 #9).
    - The player is revealed by uncloaking (`DWMWA_CLOAK`) after the first `swap_buffers`. Windows are created hidden by `Renderer::new` and shown (still cloaked) by `request_reveal()` — `.with_visible(false)` must never be used as the reveal mechanism itself, and windows must never be created visible-before-cloak (one white `WM_ERASEBKGND` frame reaches the compositor in that gap).
