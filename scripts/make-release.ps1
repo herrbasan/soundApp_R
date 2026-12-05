@@ -26,33 +26,36 @@ $distArgs = @{ NoZip = $true }
 if ($env:SOUNDAPP_SOUNDFONT) { $distArgs.SoundFont = $env:SOUNDAPP_SOUNDFONT }
 & (Join-Path $root 'scripts\make-dist.ps1') @distArgs
 
-# --- 2. Installer (Inno Setup) -----------------------------------------------
+# --- 2. Setup file (nui-shell) ------------------------------------------------
 $setup = $null
+$manifest = $null
 if (-not $NoInstaller) {
-    & (Join-Path $root 'installer\Generate-Associations.ps1')
-    $isccCandidates = @(
-        $env:ISCC_PATH,
-        (Join-Path $env:LOCALAPPDATA 'Programs\Inno Setup 6\ISCC.exe'),
-        'C:\Program Files (x86)\Inno Setup 6\ISCC.exe',
-        'C:\Program Files\Inno Setup 6\ISCC.exe',
-        (Join-Path $env:LOCALAPPDATA 'Programs\Inno Setup 7\ISCC.exe'),
-        'C:\Program Files (x86)\Inno Setup 7\ISCC.exe'
-    )
-    $iscc = $isccCandidates | Where-Object { $_ -and (Test-Path $_) } | Select-Object -First 1
-    if (-not $iscc) { $iscc = (Get-Command ISCC.exe -ErrorAction SilentlyContinue).Source }
-    if (-not $iscc) { throw 'ISCC.exe not found. Install Inno Setup 6 or set ISCC_PATH.' }
-    $compiled = $false
-    for ($attempt = 1; $attempt -le 3; $attempt++) {
-        & $iscc "/DMyAppVersion=$Version" (Join-Path $root 'installer\soundapp_r.iss')
-        if ($LASTEXITCODE -eq 0) { $compiled = $true; break }
-        Write-Output "Inno Setup attempt $attempt failed; retrying after resource-handle release..."
-        Start-Sleep -Seconds 2
+    $nuiRepo = [System.IO.Path]::GetFullPath((Join-Path $root '..\nUI_rust'))
+    if (-not (Test-Path (Join-Path $nuiRepo 'crates\nui-shell\Cargo.toml'))) {
+        throw "nUI_rust must be checked out next to soundApp_R. Expected: $nuiRepo"
     }
-    if (-not $compiled) { throw 'Inno Setup failed after 3 attempts' }
-    $setup = Join-Path $root "dist\SoundAppR-$Version-setup.exe"
-    if (-not (Test-Path $setup)) { throw "installer output missing: $setup" }
-}
 
+    cargo build --release -p soundapp-setup
+    if ($LASTEXITCODE -ne 0) { throw 'building the setup program failed' }
+
+    cargo build --release -p nui-shell --bin nui-pack --manifest-path (Join-Path $nuiRepo 'Cargo.toml')
+    if ($LASTEXITCODE -ne 0) { throw 'building nui-pack failed' }
+    $pack = Join-Path $nuiRepo 'target\release\nui-pack.exe'
+    if (-not (Test-Path $pack)) { throw "nui-pack missing: $pack" }
+
+    & $pack --id SoundAppR `
+        --manifest (Join-Path $root 'crates\soundapp\Cargo.toml') `
+        --app-dir (Join-Path $root 'dist\soundapp_r') `
+        --setup (Join-Path $root 'target\release\soundapp_r_setup.exe') `
+        --out (Join-Path $root 'dist') `
+        --algorithm lzms
+    if ($LASTEXITCODE -ne 0) { throw 'nui-pack failed' }
+
+    $setup = Join-Path $root "dist\SoundAppR-$Version-setup.exe"
+    $manifest = Join-Path $root 'dist\latest.json'
+    if (-not (Test-Path $setup)) { throw "setup output missing: $setup" }
+    if (-not (Test-Path $manifest)) { throw "manifest output missing: $manifest" }
+}
 # --- 3. Portable archive ------------------------------------------------------
 $portable = $null
 if (-not $NoPortable) {
@@ -68,7 +71,7 @@ if (-not $NoPortable) {
 }
 
 # --- 4. Checksums -------------------------------------------------------------
-$files = @($setup, $portable) | Where-Object { $_ -and (Test-Path $_) }
+$files = @($setup, $manifest, $portable) | Where-Object { $_ -and (Test-Path $_) }
 $sums = Join-Path $root 'dist\SHA256SUMS.txt'
 $lines = foreach ($file in $files) {
     $hash = (Get-FileHash $file -Algorithm SHA256).Hash.ToLower()

@@ -49,12 +49,23 @@ impl Default for UserConfig {
 impl UserConfig {
     /// Portable `user.json` beside the executable when that directory is
     /// writable; otherwise `%APPDATA%\SoundAppR\user.json` for installed builds.
+    ///
+    /// An installed copy always uses `%APPDATA%`: the installer replaces `app\`
+    /// wholesale on every update, so a settings file written there would be
+    /// lost. The receipt's presence decides, not its `complete` flag — an
+    /// install interrupted halfway must not fall back into that folder either.
     pub fn path() -> PathBuf {
         if let Ok(exe) = std::env::current_exe() {
             if let Some(dir) = exe.parent() {
-                let portable = dir.join("user.json");
-                if portable.exists() || dir_writable(dir) {
-                    return portable;
+                let installed = dir
+                    .parent()
+                    .map(|root| root.join("install.json").exists())
+                    .unwrap_or(false);
+                if !installed {
+                    let portable = dir.join("user.json");
+                    if portable.exists() || dir_writable(dir) {
+                        return portable;
+                    }
                 }
             }
         }

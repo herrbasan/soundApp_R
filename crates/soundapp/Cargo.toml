@@ -1,6 +1,6 @@
 [package]
 name = "soundapp"
-version = "0.2.8"
+version = "0.2.9"
 edition = "2021"
 description = "soundApp_R ??? Native Rust Audio Player & Analyzer built on NUI Rust."
 publish = false
@@ -12,6 +12,7 @@ path = "src/main.rs"
 [dependencies]
 nui = { path = "../../../nUI_rust/crates/nui" }
 nui-shell = { path = "../../../nUI_rust/crates/nui-shell" }
+soundapp-setup = { path = "../soundapp-setup" }
 winit.workspace = true
 cpal.workspace = true
 rtrb.workspace = true

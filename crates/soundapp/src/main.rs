@@ -521,6 +521,9 @@ struct App {
     drop_probe_report: bool,
     /// Transient status text shown in the Settings footer after a save.
     config_status: String,
+    /// The updater, when this build is an installed copy. `None` in a build
+    /// tree, in the portable zip, and in test harnesses.
+    updater: Option<nui_shell::update::Controller>,
 }
 
 /// Single-instance mutex and pipe name. This exact string is the wire contract
@@ -637,6 +640,7 @@ const HELP_ROWS: &[(&str, &str)] = &[
     ("S", "Settings window"),
     ("H", "This Help window"),
     ("I", "Show current file in Explorer"),
+    ("F2", "Check for updates"),
     ("F", "Toggle Swash / Fontdue engine"),
     ("X", "Toggle dark / light theme"),
     ("Ctrl + / - / 0", "UI zoom in / out / reset"),
@@ -3585,6 +3589,7 @@ impl App {
             drop_probe_trace_at: None,
             drop_probe_report: false,
             config_status: String::new(),
+            updater: None,
         }
     }
 
@@ -5465,6 +5470,11 @@ impl App {
 
             // ---- Multi-zone OS drag-and-drop overlay ----
             pending_drop = draw_drop_overlay(&mut ui, pw, ph, scale);
+
+            // The updater's dialog sits above everything the app draws.
+            if let Some(updater) = &mut self.updater {
+                updater.draw_dialog(&mut ui, Rect::new(0.0, 0.0, pw, ph));
+            }
 
             // Append any open dropdown popups onto the top of the draw list!
             ui.scene.finish_frame();
@@ -8490,6 +8500,14 @@ impl ApplicationHandler<AppEvent> for App {
                     let focused_text = self.any_text_input_focused();
 
                     match &event.logical_key {
+                        Key::Named(NamedKey::F2) => {
+                            // Manual update check: the outcome is shown either
+                            // way, unlike the quiet check at start-up.
+                            if let Some(updater) = &mut self.updater {
+                                updater.check(true);
+                                eventlog::note("update check requested");
+                            }
+                        }
                         Key::Named(NamedKey::Escape) => {
                             if let Some(reason) = self.escape_ghost_reason() {
                                 eventlog::note(&format!(
@@ -8650,6 +8668,21 @@ impl ApplicationHandler<AppEvent> for App {
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
         log_focus_change(self);
         diag_watch(self);
+        // The updater's timers (its first check) and background results. A
+        // change repaints; a handed-over update ends the process so the setup
+        // program can swap the files.
+        if let Some(updater) = &mut self.updater {
+            let changed = updater.tick();
+            if updater.exit_requested() {
+                self.quitting = true;
+                self.quit_at = Some(Instant::now());
+            } else if changed {
+                if let Some(w) = &self.window {
+                    w.request_redraw();
+                }
+                eventlog::note("updater state changed");
+            }
+        }
         // Flush requested config changes (master volume etc.) on the next loop
         // tick, so a change reaches user.json even if the process is later
         // killed without a graceful exit (harness runs, task manager).
@@ -8795,7 +8828,8 @@ impl ApplicationHandler<AppEvent> for App {
             || cover_anim
             || reveal_pending
             || self.screenshot_at.is_some()
-            || self.capture_pending();
+            || self.capture_pending()
+            || self.updater.as_ref().is_some_and(|u| u.is_animating());
 
         let now = Instant::now();
         // 1 Hz flight recorder for "the Monitoring window is frozen" reports: the
@@ -9312,6 +9346,20 @@ fn main() {
     );
     app.open_requests = open_requests;
     app.backend_locked = backend_locked;
+    // An installed copy keeps itself up to date. The controller hands a
+    // downloaded update over before any window is created, so a restart after
+    // "Next start" never shows the old version first.
+    if exclusive_launch {
+        let launch_args: Vec<String> = std::env::args().skip(1).collect();
+        app.updater = nui_shell::update::Controller::new(
+            &soundapp_setup::spec::SPEC,
+            launch_args,
+        );
+        if app.updater.as_ref().is_some_and(|u| u.exit_requested()) {
+            println!("[poc] update handed over; exiting so the setup program can install it");
+            return;
+        }
+    }
     // Push the initial UI state into the engine (gain + the full parameter set).
     let initial_params = app.playback_params();
     let initial_vol = app.master_vol;

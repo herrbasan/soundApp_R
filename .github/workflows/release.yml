@@ -32,6 +32,8 @@ jobs:
             if ($LASTEXITCODE -ne 0) { throw "nUI_rust checkout failed: $LASTEXITCODE" }
           }
           git --no-pager -C ../nUI_rust log --oneline -1
+          # The setup program and nui-pack come from nUI_rust, so CI needs the
+          # same commit the app was tested against (NUI_RUST_REF).
 
       - uses: dtolnay/rust-toolchain@stable
 
@@ -48,18 +50,6 @@ jobs:
       - name: Prepare pinned build dependencies
         shell: pwsh
         run: ./scripts/prepare-ci-deps.ps1
-
-      - name: Install Inno Setup 6
-        shell: pwsh
-        run: |
-          $url = 'https://github.com/jrsoftware/issrc/releases/download/is-6_7_3/innosetup-6.7.3.exe'
-          $installer = Join-Path $env:TEMP 'innosetup-6.7.3.exe'
-          Invoke-WebRequest -Uri $url -OutFile $installer -UseBasicParsing
-          $p = Start-Process -FilePath $installer -ArgumentList '/VERYSILENT','/CURRENTUSER','/NORESTART','/SUPPRESSMSGBOXES' -Wait -PassThru
-          if ($p.ExitCode -ne 0) { throw "Inno Setup install failed: $($p.ExitCode)" }
-          $iscc = Join-Path $env:LOCALAPPDATA 'Programs\Inno Setup 6\ISCC.exe'
-          if (-not (Test-Path $iscc)) { throw "ISCC not found: $iscc" }
-          "ISCC_PATH=$iscc" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
 
       - name: Resolve version
         id: version
@@ -84,6 +74,7 @@ jobs:
           path: |
             dist/SoundAppR-${{ steps.version.outputs.version }}-setup.exe
             dist/SoundAppR-${{ steps.version.outputs.version }}-portable.zip
+            dist/latest.json
             dist/SHA256SUMS.txt
 
       - name: Publish GitHub release
@@ -95,6 +86,7 @@ jobs:
           $assets = @(
             "dist/SoundAppR-$env:VERSION-setup.exe",
             "dist/SoundAppR-$env:VERSION-portable.zip",
+            "dist/latest.json",
             "dist/SHA256SUMS.txt"
           )
           gh release view $env:GITHUB_REF_NAME *> $null

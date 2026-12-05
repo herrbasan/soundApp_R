@@ -1796,13 +1796,21 @@ dependencies = [
 
 [[package]]
 name = "soundapp"
-version = "0.2.8"
+version = "0.2.9"
 dependencies = [
  "cpal",
  "nui",
  "nui-shell",
  "rtrb",
+ "soundapp-setup",
  "winit",
+]
+
+[[package]]
+name = "soundapp-setup"
+version = "0.2.9"
+dependencies = [
+ "nui-shell",
 ]
 
 [[package]]
