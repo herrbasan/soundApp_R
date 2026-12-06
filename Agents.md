@@ -54,11 +54,19 @@ This workspace holds **one crate**: `soundapp` (the player application). The reu
 | [`docs/rust-native-ui-exploration.md`](docs/rust-native-ui-exploration.md) | Bare-metal UI tier analysis and widget inventory |
 | [`docs/rust-rendering-options.md`](docs/rust-rendering-options.md) | CPU vs GPU rendering cost model analysis |
 
+## Releases
+
+**Local only.** Use `scripts\build-local.ps1 -Package -Publish` for a full local
+build/package/publish, or `scripts\make-release.ps1 -Publish` when the app build
+is already current. Never create or push a tag to trigger a cloud build. There is
+no GitHub Actions release workflow; publishing uploads local artifacts through
+`gh release create/upload`.
+
 ## Workspace Architecture (1 crate + external nUI_rust)
 
 ```
 soundApp_R/
-  Cargo.toml              # Workspace root — member: crates/soundapp only
+  Cargo.toml              # Workspace root — members: crates/soundapp, crates/soundapp-setup
                           #   nui resolves via ../../../nUI_rust/crates/nui (path dep)
   Agents.md               # This file (LLM architectural briefing)
   README.md               # User-facing documentation
@@ -68,8 +76,7 @@ soundApp_R/
                           #   workspace member + soundapp; -Package adds installer/ZIP, -Publish uploads.
                           #   local-env.ps1 = shared sibling-nUI + pinned FFmpeg/SoundFont detection;
                           #   dot-sourced by build-local.ps1 and make-release.ps1 (env overrides win).
-  installer/              # Inno Setup installer, icon assets mapping, association generator
-  .github/workflows/      # Tag-driven Windows release build (clones nUI_rust as sibling)
+  installer/              # Legacy Inno Setup sources and association assets; M3 removal pending
   crates/
     soundapp/             # SoundApp application crate -> soundapp_r.exe
       assets/icons/       # app.ico (embedded resource ID 1) + per-format association icons
