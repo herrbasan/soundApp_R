@@ -1,6 +1,6 @@
 [package]
 name = "soundapp-setup"
-version = "0.2.9"
+version = "0.2.10"
 edition = "2021"
 description = "Installer, updater and uninstaller for SoundApp R, built on nui-shell."
 publish = false
