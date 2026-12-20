@@ -1796,22 +1796,27 @@ dependencies = [
 
 [[package]]
 name = "soundapp"
-version = "0.2.9"
+version = "0.2.10"
 dependencies = [
  "cpal",
  "nui",
  "nui-shell",
  "rtrb",
  "soundapp-setup",
+ "soundapp-stretch",
  "winit",
 ]
 
 [[package]]
 name = "soundapp-setup"
-version = "0.2.9"
+version = "0.2.10"
 dependencies = [
  "nui-shell",
 ]
+
+[[package]]
+name = "soundapp-stretch"
+version = "0.1.0"
 
 [[package]]
 name = "strict-num"

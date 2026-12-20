@@ -36,7 +36,7 @@
 //!
 //! # Downstream neutrality
 //! Transpose and BPM are applied natively here. The audio integration bypasses
-//! the shared Tape/RubberBand stages for MIDI, matching the reference player.
+//! the shared Tape/PitchTime stages for MIDI, matching the reference player.
 //!
 //! # Linking
 //! This file declares the FFI surface but emits no `#[link]` attribute; the
@@ -244,7 +244,7 @@ pub fn is_midi_file(path: &Path) -> bool {
 
 /// Native MIDI playback parameters, mirroring `tracker::TrackerParams`:
 /// applied by the decoder thread directly to the `MidiEngine`, never copied
-/// into the shared tape/RubberBand post chain. Neutral by default.
+/// into the shared tape/PitchTime post chain. Neutral by default.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct MidiParams {
     /// Whole semitones transposed live at the note-on/off hook (percussion

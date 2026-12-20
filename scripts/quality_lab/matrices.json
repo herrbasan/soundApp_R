@@ -1,0 +1,37 @@
+{
+  "schema_version": 1,
+  "note": "Pre-registered render matrices (spec 05 section 5). Cells are [pitch_st, tempo_beta]. pitch_st is semitones, tempo is SoundApp's speed factor beta (2.0 = twice as fast).",
+  "profiles": {
+    "smoke": {
+      "description": "Bounded vertical slice: 5 items x 4 cells x (base_r3, base_tape, cand_pv_v0, cand_tape_naive stand-in; base_pass only on the identity control).",
+      "items": ["syn_sine_1k", "syn_clicks_250", "syn_harm_220", "syn_hardpan", "mus_local_again"],
+      "cells": [[0, 1.0], [0, 0.8], [5, 1.0], [5, 0.8]],
+      "systems": ["base_r3", "base_tape", "cand_pv_v0", "cand_tape_naive", "base_pass"]
+    },
+    "iter": {
+      "description": "Iteration profile: tier=core items x 8 pre-registered cells x base_r3 + candidate.",
+      "tier": "core",
+      "cells": [[0, 1.0], [0, 0.5], [0, 0.8], [0, 1.25], [-7, 1.0], [5, 1.0], [5, 0.8], [5, 1.25]],
+      "systems": ["base_r3", "cand_pv_v0"]
+    },
+    "full": {
+      "description": "Full profile: all items x pure-time / near-unity / pure-pitch / combined-corner cells x base_r3 + candidate.",
+      "tier": "full",
+      "cells": [[0, 1.0], [0, 0.5], [0, 0.75], [0, 0.8], [0, 1.25], [0, 1.5], [0, 0.99], [0, 1.01],
+                [-12, 1.0], [-7, 1.0], [-5, 1.0], [5, 1.0], [7, 1.0], [12, 1.0],
+                [-5, 0.8], [-5, 1.25], [5, 0.8], [5, 1.25]],
+      "systems": ["base_r3", "cand_pv_v0"]
+    },
+    "diverse": {
+      "description": "Diverse natural corpus (H:\\Diverse_Test_Files: 3 audiobooks, 1 ambience FLAC, 13 music) x the iter 8 cells x base_r3 + cand_pv_v0.",
+      "items": ["div_madita", "div_age_of_legend", "div_absolution_gap", "div_alphabeat_fascination",
+                "div_america_last_unicorn", "div_annie_lennox_thousand_things", "div_atmo_marienplatz",
+                "div_bruno_mars_24k_magic", "div_capsule_starry_sky", "div_edward_shearmur_kpax",
+                "div_frou_frou_flicks", "div_herbie_hancock_chemical_residue", "div_jochen_distelmeyer_murmel",
+                "div_lany_4ever", "div_matt_lange_this_is_how_it_is", "div_max_elto_citylights",
+                "div_yi_sung_yol_sky"],
+      "cells": [[0, 1.0], [0, 0.5], [0, 0.8], [0, 1.25], [-7, 1.0], [5, 1.0], [5, 0.8], [5, 1.25]],
+      "systems": ["base_r3", "cand_pv_v0"]
+    }
+  }
+}

@@ -623,44 +623,38 @@ bool FFmpegDecoder::initFilters() {
     AVFilterContext* lastFilter = bufferSrcCtx;
     AVFilterContext* currentFilter = nullptr;
     
-    if (timeStretch != 1.0 || pitchShift != 0.0) {
-        const AVFilter* rubberband = avfilter_get_by_name("rubberband");
-        if (rubberband) {
-            double pitchRatio = pow(2.0, pitchShift / 12.0);
-            char rubberbandArgs[256];
-            snprintf(rubberbandArgs, sizeof(rubberbandArgs), 
-                "tempo=%f:pitch=%f", timeStretch, pitchRatio);
-            
-            ret = avfilter_graph_create_filter(&currentFilter, rubberband, "rubberband",
-                                              rubberbandArgs, nullptr, filterGraph);
-            if (ret >= 0) {
-                ret = avfilter_link(lastFilter, 0, currentFilter, 0);
-                if (ret >= 0) {
-                    lastFilter = currentFilter;
-                }
-            }
+    // Pitch shifting is not available in this build (the decoder's dormant
+    // rubberband filter branch was removed), so a non-zero pitchShift fails
+    // loudly instead of silently decoding at the original pitch.
+    if (pitchShift != 0.0) {
+        closeFilters();
+        return false;
+    }
+    if (timeStretch != 1.0) {
+        double atempoRate = timeStretch;
+        if (atempoRate < 0.5) atempoRate = 0.5;
+        if (atempoRate > 2.0) atempoRate = 2.0;
+
+        const AVFilter* atempo = avfilter_get_by_name("atempo");
+        if (!atempo) {
+            closeFilters();
+            return false;
         }
+        char atempoArgs[64];
+        snprintf(atempoArgs, sizeof(atempoArgs), "tempo=%f", atempoRate);
         
+        ret = avfilter_graph_create_filter(&currentFilter, atempo, "atempo",
+                                          atempoArgs, nullptr, filterGraph);
         if (ret < 0) {
-            double atempoRate = timeStretch;
-            if (atempoRate < 0.5) atempoRate = 0.5;
-            if (atempoRate > 2.0) atempoRate = 2.0;
-            
-            const AVFilter* atempo = avfilter_get_by_name("atempo");
-            if (atempo) {
-                char atempoArgs[64];
-                snprintf(atempoArgs, sizeof(atempoArgs), "tempo=%f", atempoRate);
-                
-                ret = avfilter_graph_create_filter(&currentFilter, atempo, "atempo",
-                                                  atempoArgs, nullptr, filterGraph);
-                if (ret >= 0) {
-                    ret = avfilter_link(lastFilter, 0, currentFilter, 0);
-                    if (ret >= 0) {
-                        lastFilter = currentFilter;
-                    }
-                }
-            }
+            closeFilters();
+            return false;
         }
+        ret = avfilter_link(lastFilter, 0, currentFilter, 0);
+        if (ret < 0) {
+            closeFilters();
+            return false;
+        }
+        lastFilter = currentFilter;
     }
     
     ret = avfilter_link(lastFilter, 0, bufferSinkCtx, 0);
@@ -680,7 +674,7 @@ bool FFmpegDecoder::initFilters() {
 }
 
 void FFmpegDecoder::closeFilters() {
-    // Flush filter graph before closing to clear internal buffers (rubberband, etc.)
+    // Flush filter graph before closing to clear internal buffers (atempo, etc.)
     if (bufferSrcCtx && bufferSinkCtx && filteredFrame) {
         // Send NULL frame to signal EOF and drain filter
         av_buffersrc_add_frame_flags(bufferSrcCtx, nullptr, 0);

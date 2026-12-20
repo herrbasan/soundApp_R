@@ -99,8 +99,8 @@ struct MixerStem {
 /// other engine is active (matching the reference Electron Parameters window).
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct ParamState {
-    /// `true` = Tape engine (resampling couples pitch & tempo); `false` = Rubber
-    /// Band Pitch/Time (independent pitch / tempo / formants).
+    /// `true` = Tape engine (resampling couples pitch & tempo); `false` = Pitch/Time
+    /// (independent pitch / tempo: Bungee Basic, the only exposed engine).
     tape: bool,
     /// Tape speed in semitones (`-12..=12`, `0` = normal), always a whole
     /// number — musical steps, as in the reference app. Tape physics: pitch
@@ -111,8 +111,15 @@ struct ParamState {
     /// Pitch/Time time stretch as a speed factor (`0.5..=1.5`), quantized to
     /// whole percent (`1.0` = `100%`).
     stretch: f32,
-    /// Pitch/Time formant preservation.
-    formant: bool,
+    /// Pitch/Time engine selection: `true` = native HPS v2 stretcher
+    /// (`soundapp-stretch`), experimental and retained in source/tests but not
+    /// exposed in the UI. `false` = Bungee Basic (default).
+    /// Session state — not persisted in `user.json`.
+    native_stretch: bool,
+    /// Pitch/Time engine selection: `true` = Bungee Basic (third-party,
+    /// MPL-2.0) live stream, the default and only exposed engine. Mutually
+    /// exclusive with `native_stretch` — not persisted in `user.json`.
+    bungee_stretch: bool,
     /// Native tracker (libopenmpt) pitch in whole semitones (`-12..=12`,
     /// `0` = neutral). Active only while a tracker module plays; the event
     /// stream is unaffected — samples transpose, speed does not.
@@ -141,15 +148,17 @@ struct ParamState {
 
 impl Default for ParamState {
     /// New-track defaults — matches the reference `DEFAULTS.audio`: tape engine,
-    /// neutral speed / pitch / stretch, formants off. Native tracker and MIDI
-    /// controls are neutral too; native sources ignore the shared audio set.
+    /// neutral speed / pitch / stretch; Pitch/Time engine defaults to Bungee
+    /// Basic. Native tracker and MIDI controls are neutral too; native sources
+    /// ignore the shared audio set.
     fn default() -> Self {
         Self {
             tape: true,
             tape_speed_st: 0.0,
             pitch_st: 0.0,
             stretch: 1.0,
-            formant: false,
+            native_stretch: false,
+            bungee_stretch: true,
             trk_pitch_st: 0.0,
             trk_tempo_pct: 100.0,
             trk_separation: 100.0,
@@ -183,7 +192,8 @@ impl ParamState {
             pitch_semitones,
             tempo_ratio,
             hq,
-            formant_preserve: self.formant,
+            native_stretch: self.native_stretch,
+            bungee_stretch: self.bungee_stretch,
             tracker: tracker::TrackerParams {
                 pitch_semitones: self.trk_pitch_st,
                 tempo_ratio: self.trk_tempo_pct / 100.0,
@@ -2558,46 +2568,6 @@ fn draw_ghost_button(ui: &mut Ui, r: Rect, label: &str) {
     draw_centered_text(ui, r, label, FontFace::Regular, t.font_small(), t.text_dim);
 }
 
-/// Static checkbox snapshot for a dimmed card.
-fn draw_ghost_checkbox(ui: &mut Ui, r: Rect, label: &str, on: bool) {
-    let t = ui.theme;
-    let side = (t.rem * 1.1).round();
-    let cy = r.y + r.h * 0.5;
-    let box_r = Rect::new(r.x, (cy - side * 0.5).round(), side, side);
-    ui.scene.rounded_rect(
-        box_r.x,
-        box_r.y,
-        box_r.w,
-        box_r.h,
-        t.radius1(),
-        t.base,
-        t.border3,
-        1.0,
-    );
-    if on {
-        ui.scene.icon_centered(
-            ui.text_sys,
-            ICON_CHECK,
-            box_r.x + side * 0.5,
-            box_r.y + side * 0.5,
-            side * 0.85,
-            t.text_dim,
-        );
-    }
-    let fs = t.font_small();
-    let ltx = box_r.x + side + t.checkbox_gap();
-    ui.text_clipped(
-        FontFace::Regular,
-        ui.font_engine,
-        label,
-        ltx.round(),
-        (cy + fs * 0.33).round(),
-        fs,
-        (r.x + r.w - ltx).max(0.0),
-        t.text_dim,
-    );
-}
-
 /// Dim veil over an inactive engine card — the reference `disabled` section
 /// look (a translucent page-background wash over the whole card, like CSS
 /// `opacity` on the section).
@@ -2675,7 +2645,8 @@ fn draw_tape_speed_card(
     }
 }
 
-/// Rubber Band Pitch / Time engine card body — AUDIO page only.
+/// Pitch / Time engine card body (Bungee Basic, the only exposed engine; native
+/// HPS stays in source/tests but has no UI switch) — AUDIO page only.
 #[allow(clippy::too_many_arguments)]
 fn draw_pitch_time_card(
     ui: &mut Ui,
@@ -2763,24 +2734,19 @@ fn draw_pitch_time_card(
         draw_static_slider(ui, g2_sl, params.stretch - 1.0, -0.5, 0.5);
     }
     draw_scale_labels(ui, g2_lab, "50%", "100%", "150%");
-    let [sw_r, btn_r] = ui.take_cols(
+    let [_sw_r, btn_r] = ui.take_cols(
         Length::Rem(1.9),
         Length::rem(1.0),
         [Length::fill(), Length::rem(6.5)],
     );
+    // Neither remaining Pitch/Time engine preserves formants, so the control
+    // is not drawn; Inactive Tape mode ghosts the Reset button.
     if !active {
-        draw_ghost_checkbox(ui, sw_r, "Preserve Formants", params.formant);
         draw_ghost_button(ui, btn_r, "Reset");
-    } else {
-        if ui.checkbox(1222, sw_r, "Preserve Formants", &mut params.formant) {
-            intents.params_changed = true;
-        }
-        if ui.button(1223, btn_r, "Reset", ICON_RESTART, ButtonVariant::Outline) {
-            params.pitch_st = 0.0;
-            params.stretch = 1.0;
-            params.formant = false;
-            intents.params_changed = true;
-        }
+    } else if ui.button(1223, btn_r, "Reset", ICON_RESTART, ButtonVariant::Outline) {
+        params.pitch_st = 0.0;
+        params.stretch = 1.0;
+        intents.params_changed = true;
     }
 }
 
@@ -6396,7 +6362,8 @@ impl App {
                 if key == "parameters" {
                     // ========================================================
                     // Parameters — adaptive page. AUDIO: Tape Speed and
-                    // Rubber Band Pitch/Time, with the inactive card dimmed.
+                    // Pitch/Time (Bungee Basic only exposed engine),
+                    // with the inactive card dimmed.
                     // TRACKER/MIDI: only the native source card and lock;
                     // shared audio post-processing is bypassed for these
                     // engines, matching the reference player.
@@ -8974,7 +8941,9 @@ fn main() {
     let mut render_out: Option<String> = None;
     let mut render_pitch: f32 = 0.0;
     let mut render_tempo: f32 = 1.0;
-    let mut render_formant = false;
+    // Bungee Basic is the default Pitch/Time engine for the offline render
+    // harness too; `--bungee` stays accepted as a compatibility no-op.
+    let render_bungee = true;
     let mut render_tape: Option<f32> = None;
     let mut render_limit: Option<f64> = None;
     // Native tracker (libopenmpt) render parameters — applied by the module
@@ -9003,8 +8972,15 @@ fn main() {
             "--out" => render_out = args.next(),
             "--pitch" => render_pitch = args.next().and_then(|v| v.parse().ok()).unwrap_or(0.0),
             "--tempo" => render_tempo = args.next().and_then(|v| v.parse().ok()).unwrap_or(1.0),
-            "--formant" => render_formant = true,
-            "--no-formant" => render_formant = false,
+            "--formant" => {
+                eprintln!(
+                    "[render] --formant is unsupported: Bungee Basic and native HPS both shift the spectrum \
+                     (no current Pitch/Time engine preserves formants)"
+                );
+                std::process::exit(2);
+            }
+            "--no-formant" => {}
+            "--bungee" => {}
             "--tape" => render_tape = args.next().and_then(|v| v.parse().ok()),
             "--limit" => render_limit = args.next().and_then(|v| v.parse().ok()),
             "--trk-pitch" => trk_pitch = args.next().and_then(|v| v.parse().ok()).unwrap_or(0.0),
@@ -9151,7 +9127,8 @@ fn main() {
             pitch_semitones: render_tape.unwrap_or(render_pitch),
             tempo_ratio: render_tempo,
             hq: true,
-            formant_preserve: render_formant,
+            native_stretch: false,
+            bungee_stretch: render_bungee,
             tracker: tracker::TrackerParams {
                 pitch_semitones: trk_pitch,
                 tempo_ratio: trk_tempo,
@@ -9170,10 +9147,17 @@ fn main() {
         ) {
             Ok(r) => {
                 println!(
-                    "[render] in={:.3}s out={:.3}s mode={} pitch={:+.1} tempo={:.2} trk(pitch={:+.1} tempo={:.2} sep={:.0} interp={}) -> {}",
+                    "[render] in={:.3}s out={:.3}s mode={} engine={} pitch={:+.1} tempo={:.2} trk(pitch={:+.1} tempo={:.2} sep={:.0} interp={}) -> {}",
                     r.in_secs,
                     r.out_secs,
                     if params.mode_tape { "tape" } else { "pitchtime" },
+                    if params.mode_tape {
+                        "tape"
+                    } else if params.native_stretch {
+                        "native-hps"
+                    } else {
+                        "bungee"
+                    },
                     params.pitch_semitones,
                     params.tempo_ratio,
                     params.tracker.pitch_semitones,
@@ -9529,7 +9513,8 @@ mod params_tests {
             tape_speed_st: 5.0,
             pitch_st: 7.0,
             stretch: 1.5,
-            formant: true,
+            native_stretch: true,
+            bungee_stretch: false,
             trk_pitch_st: 3.0,
             trk_tempo_pct: 150.0,
             trk_separation: 140.0,
@@ -9548,12 +9533,14 @@ mod params_tests {
         assert_eq!(p.tape_speed_st, 0.0);
         assert_eq!(p.pitch_st, 0.0);
         assert_eq!(p.stretch, 1.0);
-        assert!(!p.formant);
+        assert!(p.bungee_stretch);
+        assert!(!p.native_stretch);
         let e = p.engine_params(true);
         assert!(e.mode_tape);
         assert_eq!(e.tempo_ratio, 1.0);
         assert_eq!(e.pitch_semitones, 0.0);
-        assert!(!e.formant_preserve);
+        assert!(e.bungee_stretch);
+        assert!(!e.native_stretch);
     }
 
     #[test]
@@ -9575,7 +9562,6 @@ mod params_tests {
         let p = ParamState {
             pitch_st: 7.0,
             stretch: 1.5,
-            formant: true,
             ..ParamState::default()
         };
         let e = p.engine_params(false);
@@ -9590,14 +9576,34 @@ mod params_tests {
             tape: false,
             pitch_st: -3.0,
             stretch: 1.25,
-            formant: true,
             ..ParamState::default()
         };
         let e = p.engine_params(true);
         assert!(!e.mode_tape);
         assert_eq!(e.pitch_semitones, -3.0);
         assert_eq!(e.tempo_ratio, 1.25);
-        assert!(e.formant_preserve);
+        assert!(e.bungee_stretch && !e.native_stretch);
+    }
+
+    #[test]
+    fn native_stretch_is_opt_in_and_maps_to_engine_params() {
+        let d = ParamState::default();
+        assert!(!d.native_stretch);
+        assert!(d.bungee_stretch);
+        assert!(!d.engine_params(true).native_stretch);
+        assert!(d.engine_params(true).bungee_stretch);
+        let p = ParamState {
+            tape: false,
+            pitch_st: 2.0,
+            native_stretch: true,
+            bungee_stretch: false,
+            ..ParamState::default()
+        };
+        let e = p.engine_params(true);
+        assert!(e.native_stretch);
+        assert!(!e.bungee_stretch);
+        assert!(!e.mode_tape);
+        assert_eq!(e.pitch_semitones, 2.0);
     }
 
     #[test]

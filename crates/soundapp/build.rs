@@ -27,45 +27,12 @@ const LINK_LIBS: [&str; 6] = [
     "avfilter",
 ];
 
-/// Rubber Band Library v4.0.0 translation units, in upstream `meson.build`
-/// `library_sources` order minus the C-API wrapper (our shim replaces it).
-/// Dependency-free configuration: builtin FFT + builtin BQResampler, so no
-/// kissfft/speex/fftw TUs and no external libs.
-const RUBBERBAND_SOURCES: [&str; 22] = [
-    "src/RubberBandStretcher.cpp",
-    "src/RubberBandLiveShifter.cpp",
-    "src/faster/AudioCurveCalculator.cpp",
-    "src/faster/CompoundAudioCurve.cpp",
-    "src/faster/HighFrequencyAudioCurve.cpp",
-    "src/faster/SilentAudioCurve.cpp",
-    "src/faster/PercussiveAudioCurve.cpp",
-    "src/faster/R2Stretcher.cpp",
-    "src/faster/StretcherChannelData.cpp",
-    "src/faster/StretcherProcess.cpp",
-    "src/common/Allocators.cpp",
-    "src/common/BQResampler.cpp",
-    "src/common/FFT.cpp",
-    "src/common/Log.cpp",
-    "src/common/Profiler.cpp",
-    "src/common/Resampler.cpp",
-    "src/common/StretchCalculator.cpp",
-    "src/common/sysutils.cpp",
-    "src/common/mathmisc.cpp",
-    "src/common/Thread.cpp",
-    "src/finer/R3Stretcher.cpp",
-    "src/finer/R3LiveShifter.cpp",
-];
-
-/// MSVC define set from upstream meson.build for the builtin-FFT /
-/// builtin-resampler Windows build.
-const RUBBERBAND_DEFINES: [&str; 6] = [
-    "/D_WIN32",
-    "/DNOMINMAX",
-    "/D_USE_MATH_DEFINES",
-    "/DUSE_BUILTIN_FFT",
-    "/DUSE_BQRESAMPLER",
-    "/DLACK_SINCOS",
-];
+/// Bungee Basic (third-party, MPL-2.0) pinned source checkout, relative to the
+/// repository root. The source is NOT vendored in git (`.deps/` is ignored);
+/// the build fails with a clear message when the pinned checkout is missing.
+const BUNGEE_DEP_REL: &str = ".deps/bungee";
+const BUNGEE_PIN_TAG: &str = "v2.4.43";
+const BUNGEE_PIN_COMMIT: &str = "f52feafedd8e7423982daba1a9a48f7ddfd76f85";
 
 /// libopenmpt TU groups, one per vendored VS2022 project. Each project's
 /// Release|x64 `<PreprocessorDefinitions>` / `<LanguageStandard*>` is read
@@ -225,13 +192,10 @@ fn env_path(name: &str, fallback: &str) -> PathBuf {
 
 fn main() {
     println!("cargo:rerun-if-changed=src/ffmpeg_bridge.cpp");
+    println!("cargo:rerun-if-changed=src/bungee_shim.cpp");
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-changed=vendor/ffmpeg-decoder/decoder.cpp");
     println!("cargo:rerun-if-changed=vendor/ffmpeg-decoder/decoder.h");
-    println!("cargo:rerun-if-changed=vendor/rubberband/shim.cpp");
-    for src in RUBBERBAND_SOURCES {
-        println!("cargo:rerun-if-changed=vendor/rubberband/{src}");
-    }
 
     let manifest_dir = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap());
     let out_dir = PathBuf::from(std::env::var("OUT_DIR").unwrap());
@@ -242,11 +206,6 @@ fn main() {
     let cpp = manifest_dir.join("src").join("ffmpeg_bridge.cpp");
     let obj = out_dir.join("ffmpeg_bridge.obj");
     let lib = out_dir.join("ffmpeg_bridge.lib");
-    // Vendored Rubber Band Library v4.0.0 (see vendor/rubberband/).
-    let rb_root = manifest_dir.join("vendor").join("rubberband");
-    let rb_shim = rb_root.join("shim.cpp");
-    let rb_obj_dir = out_dir.join("rb");
-    std::fs::create_dir_all(&rb_obj_dir).expect("failed to create rb obj dir");
     let app_ico = manifest_dir
         .join("assets")
         .join("icons")
@@ -309,22 +268,7 @@ fn main() {
     });
 
     // --- Generate + run the compile batch file ---------------------------------
-    // Three translation groups go into one static lib: the FFmpeg bridge, the
-    // vendored Rubber Band Library v4.0.0 (upstream TU list, builtin FFT +
-    // BQResampler, upstream MSVC defines) and our C-ABI shim over
-    // RubberBandStretcher.
-    let mut rb_paths = String::new();
-    let mut rb_objs = String::new();
-    for src in RUBBERBAND_SOURCES {
-        rb_paths.push_str(&format!(" \"{}\"", rb_root.join(src).display()));
-        let stem = Path::new(src).file_stem().unwrap().to_str().unwrap();
-        rb_objs.push_str(&format!(
-            " \"{}\"",
-            rb_obj_dir.join(format!("{stem}.obj")).display()
-        ));
-    }
-    rb_objs.push_str(&format!(" \"{}\"", rb_obj_dir.join("shim.obj").display()));
-    let defines = RUBBERBAND_DEFINES.join(" ");
+    // The FFmpeg bridge translation unit becomes `ffmpeg_bridge.lib`.
     let bat = out_dir.join("build_ffmpeg_bridge.bat");
     let bat_body = format!(
         "@echo off\r\n\
@@ -333,10 +277,7 @@ fn main() {
          cl.exe /nologo /c /O2 /EHsc /std:c++17 /MD \
          /I\"{inc_deps}\" /I\"{inc_src}\" \
          \"{cpp}\" /Fo\"{obj}\" || exit /b 1\r\n\
-         cl.exe /nologo /c /O2 /EHsc /std:c++17 /MD {defines} \
-         /I\"{rb_inc_pub}\" /I\"{rb_inc_src}\" \
-         \"{shim}\"{rb_paths} /Fo{rb_obj_dir}\\ || exit /b 1\r\n\
-         lib.exe /nologo /OUT:\"{lib}\" \"{obj}\"{rb_objs} || exit /b 1\r\n",
+         lib.exe /nologo /OUT:\"{lib}\" \"{obj}\" || exit /b 1\r\n",
         vcvars = vcvars.display(),
         res = app_res.display(),
         rc = app_rc.display(),
@@ -344,13 +285,6 @@ fn main() {
         inc_src = decoder_dir.display(),
         cpp = cpp.display(),
         obj = obj.display(),
-        defines = defines,
-        rb_inc_pub = rb_root.display(),
-        rb_inc_src = rb_root.join("src").display(),
-        shim = rb_shim.display(),
-        rb_paths = rb_paths,
-        rb_obj_dir = rb_obj_dir.display(),
-        rb_objs = rb_objs,
         lib = lib.display(),
     );
     std::fs::write(&bat, bat_body).expect("failed to write compile batch file");
@@ -378,11 +312,13 @@ fn main() {
     }
     println!("cargo:rustc-link-arg={}", app_res.display());
     build_openmpt(&manifest_dir, &out_dir, &vcvars);
+    build_bungee(&manifest_dir, &out_dir, &vcvars);
 
     // --- Link instructions ------------------------------------------------------
     println!("cargo:rustc-link-search=native={}", out_dir.display());
     println!("cargo:rustc-link-lib=static=ffmpeg_bridge");
     println!("cargo:rustc-link-lib=static=openmpt");
+    println!("cargo:rustc-link-lib=static=bungee_bridge");
     println!("cargo:rustc-link-search=native={}", ffmpeg_lib.display());
     for lib in LINK_LIBS {
         println!("cargo:rustc-link-lib=dylib={lib}");
@@ -524,6 +460,153 @@ fn build_openmpt(manifest_dir: &Path, out_dir: &Path, vcvars: &Path) {
     }
     if !lib.exists() {
         panic!("libopenmpt archive was not produced at {}", lib.display());
+    }
+}
+
+/// Compile the pinned Bungee Basic checkout (third-party, MPL-2.0, `.deps/bungee`)
+/// plus our C ABI shim (`src/bungee_shim.cpp`) into `bungee_bridge.lib`.
+///
+/// Three MSVC translation groups, matching `scripts/quality_lab/bungee/CMakeLists.txt`
+/// except for the CRT: the app runs `/MD`, not the lab wrapper's `/MT`.
+///   - PFFFT (C): `pffft.c` + `fftpack.c`, `_USE_MATH_DEFINES`, `/fp:fast`.
+///   - Bungee (C++20): every `src/*.cpp` verbatim with the upstream defines
+///     (`BUNGEE_SELF_TEST=0`, `eigen_assert=BUNGEE_ASSERT1`,
+///     `EIGEN_DONT_PARALLELIZE=1`, `BUNGEE_VERSION="v2.4.43-<pin>"`).
+///     MSVC has no `-fwrapv`; the fixed-point phase wrap relies on x64
+///     two's-complement behaviour (recorded as a limitation in the docs).
+///   - Shim (C++20): our `extern "C"` wrapper over `Bungee::Stream<Basic>`.
+fn build_bungee(manifest_dir: &Path, out_dir: &Path, vcvars: &Path) {
+    let bungee_root = manifest_dir.join("..").join("..").join(BUNGEE_DEP_REL);
+    let mut bungee_root = bungee_root
+        .canonicalize()
+        .unwrap_or_else(|_| bungee_root.clone());
+    // cmd.exe/cl.exe reject the `\\?\` verbatim prefix canonicalize adds on Windows.
+    if let Some(stripped) = bungee_root.to_string_lossy().strip_prefix(r"\\?\") {
+        bungee_root = PathBuf::from(stripped);
+    }
+    let header = bungee_root.join("bungee").join("Bungee.h");
+    let stream_header = bungee_root.join("bungee").join("Stream.h");
+    if !header.exists() || !stream_header.exists() {
+        panic!(
+            "pinned Bungee Basic checkout missing at {} (expected tag {BUNGEE_PIN_TAG}, \
+             commit {BUNGEE_PIN_COMMIT}). Clone https://github.com/bungee-audio-stretch/bungee.git \
+             into .deps/bungee, check out the pin, and initialise its submodules (eigen, pffft).",
+            bungee_root.display()
+        );
+    }
+    let pffft_dir = bungee_root.join("submodules").join("pffft");
+    let eigen_dir = bungee_root.join("submodules").join("eigen");
+    let pffft_sources = [pffft_dir.join("pffft.c"), pffft_dir.join("fftpack.c")];
+    for src in &pffft_sources {
+        assert!(
+            src.exists(),
+            "pinned Bungee submodule file missing: {} (initialise .deps/bungee submodules)",
+            src.display()
+        );
+        println!("cargo:rerun-if-changed={}", src.display());
+    }
+    assert!(
+        eigen_dir.join("Eigen").join("Core").exists(),
+        "pinned Bungee eigen submodule missing at {} (initialise .deps/bungee submodules)",
+        eigen_dir.display()
+    );
+
+    let mut sources: Vec<PathBuf> = std::fs::read_dir(bungee_root.join("src"))
+        .unwrap_or_else(|e| panic!("failed to list {}/src: {e}", bungee_root.display()))
+        .filter_map(|entry| {
+            let path = entry.ok()?.path();
+            (path.extension().is_some_and(|e| e == "cpp")).then_some(path)
+        })
+        .collect();
+    sources.sort();
+    assert!(
+        sources.len() > 10,
+        "unexpectedly small Bungee source list ({})",
+        sources.len()
+    );
+    for src in &sources {
+        println!("cargo:rerun-if-changed={}", src.display());
+    }
+    println!("cargo:rerun-if-changed={}", header.display());
+    println!("cargo:rerun-if-changed={}", stream_header.display());
+
+    let obj_dir = out_dir.join("bungee");
+    std::fs::create_dir_all(&obj_dir).expect("failed to create bungee obj dir");
+    let lib = out_dir.join("bungee_bridge.lib");
+    let bat = out_dir.join("build_bungee.bat");
+    let rsp = out_dir.join("bungee_lib.rsp");
+    let shim = manifest_dir.join("src").join("bungee_shim.cpp");
+    let version_define = format!("{BUNGEE_PIN_TAG}-{BUNGEE_PIN_COMMIT}");
+
+    let mut body = format!(
+        "@echo off\r\ncall \"{}\" || exit /b 1\r\n",
+        vcvars.display()
+    );
+    let mut objects = Vec::new();
+    let mut pffft_objects = Vec::new();
+    for (i, src) in pffft_sources.iter().enumerate() {
+        let obj = obj_dir.join(format!("{i:03}_pffft_{}.obj", i));
+        body.push_str(&format!(
+            "cl.exe /nologo /c /O2 /MD /D_USE_MATH_DEFINES /fp:fast \
+             /I\"{}\" \"{}\" /Fo\"{}\" || exit /b 1\r\n",
+            pffft_dir.display(),
+            src.display(),
+            obj.display()
+        ));
+        pffft_objects.push(format!("\"{}\"", obj.display()));
+    }
+    let mut bungee_objects = Vec::new();
+    for (i, src) in sources.iter().enumerate() {
+        let obj = obj_dir.join(format!("bungee_{i:03}.obj"));
+        body.push_str(&format!(
+            "cl.exe /nologo /c /O2 /EHsc /std:c++20 /MD \
+             /DBUNGEE_SELF_TEST=0 /Deigen_assert=BUNGEE_ASSERT1 /DEIGEN_DONT_PARALLELIZE=1 \
+             /DBUNGEE_VERSION=\\\"{version_define}\\\" \
+             /I\"{root}\" /I\"{eigen}\" /I\"{pffft}\" \
+             \"{src}\" /Fo\"{obj}\" || exit /b 1\r\n",
+            root = bungee_root.display(),
+            eigen = eigen_dir.display(),
+            pffft = pffft_dir.display(),
+            src = src.display(),
+            obj = obj.display(),
+        ));
+        bungee_objects.push(format!("\"{}\"", obj.display()));
+    }
+    let shim_obj = obj_dir.join("bungee_shim.obj");
+    body.push_str(&format!(
+        "cl.exe /nologo /c /O2 /EHsc /std:c++20 /MD \
+         /I\"{root}\" \"{shim}\" /Fo\"{obj}\" || exit /b 1\r\n",
+        root = bungee_root.display(),
+        shim = shim.display(),
+        obj = shim_obj.display(),
+    ));
+    objects.extend(pffft_objects);
+    objects.extend(bungee_objects);
+    objects.push(format!("\"{}\"", shim_obj.display()));
+    body.push_str(&format!(
+        "lib.exe /nologo /OUT:\"{}\" @\"{}\" || exit /b 1\r\n",
+        lib.display(),
+        rsp.display()
+    ));
+    std::fs::write(&rsp, objects.join("\r\n")).expect("failed to write bungee lib response file");
+    std::fs::write(&bat, body).expect("failed to write bungee compile batch file");
+    let output = Command::new("cmd.exe")
+        .args(["/C", &bat.to_string_lossy()])
+        .output()
+        .expect("failed to spawn cmd.exe for Bungee compile");
+    if !output.status.success() {
+        panic!(
+            "Bungee compile failed (exit {:?})\n--- stdout ---\n{}\n--- stderr ---\n{}",
+            output.status.code(),
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+    if !lib.exists() {
+        panic!(
+            "Bungee static archive was not produced at {}",
+            lib.display()
+        );
     }
 }
 

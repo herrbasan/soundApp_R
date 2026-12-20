@@ -9,7 +9,7 @@
 //! every call here goes through `&mut self` (or `&self` for reads) and the raw
 //! handle never leaves the struct. `Send` is implemented so the engine can be
 //! built on one thread and moved once to the decoder thread — the pattern
-//! `audio.rs` already uses for its FFmpeg and Rubber Band handles. `Sync` is
+//! `audio.rs` already uses for its FFmpeg and Bungee handles. `Sync` is
 //! deliberately *not* implemented.
 //!
 //! # Why native controls

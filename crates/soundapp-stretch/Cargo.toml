@@ -1,0 +1,16 @@
+[package]
+name = "soundapp-stretch"
+version = "0.1.0"
+edition = "2021"
+description = "Native Rust streaming time-stretch / pitch engine prototype (zero dependencies)."
+publish = false
+
+[lib]
+name = "soundapp_stretch"
+path = "src/lib.rs"
+
+[[bin]]
+name = "stretch-render"
+path = "src/bin/stretch-render.rs"
+
+[dependencies]

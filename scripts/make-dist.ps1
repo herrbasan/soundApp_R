@@ -7,14 +7,16 @@
 #
 # Contents:
 #   soundapp_r.exe                  GUI-subsystem player
-#   av*-62/60.dll, sw*-6/9.dll      FFmpeg runtime (LGPL) — staged by build.rs
+#   av*-62/60.dll, sw*-6/9.dll      FFmpeg runtime DLLs — staged by build.rs
+#                                   (license status unresolved: see NOTICES.txt)
 #   libfluidsynth-3.dll, sndfile.dll  FluidSynth runtime (LGPL)
 #   soundfonts\default.sf2          General MIDI SoundFont (reference tree)
 #   metronome\*.wav                 metronome clicks (falls back to synthesized)
-#   licenses\                       upstream license notices
+#   licenses\                       upstream license + source notices
 #   README.txt                      what this is
 #
-# libopenmpt and Rubber Band are statically linked into the exe (no DLL).
+# libopenmpt (BSD-3-Clause) and Bungee Basic (MPL-2.0) are statically linked
+# into the exe (no DLL).
 
 param(
     [switch]$NoZip,
@@ -93,19 +95,60 @@ foreach ($name in 'metronome-high.wav', 'metronome-low.wav') {
 
 # --- 5. License notices (vendored sources + runtime libraries) ----------------
 $lic = Join-Path $dist 'licenses'
-Copy-Item (Join-Path $root 'crates\soundapp\vendor\rubberband\COPYING') (Join-Path $lic 'Rubber-Band-COPYING-GPL-2.0.txt')
-Copy-Item (Join-Path $root 'crates\soundapp\vendor\rubberband\LICENSE-shim.md') $lic
+$bungeeRoot = Join-Path $root '.deps\bungee'
+$bungeePinTag = 'v2.4.43'
+$bungeePinCommit = 'f52feafedd8e7423982daba1a9a48f7ddfd76f85'
+$bungeeLicense = Join-Path $bungeeRoot 'LICENSE'
+if (-not (Test-Path $bungeeLicense)) {
+    throw "Bungee license missing: $bungeeLicense (run .\scripts\prepare-bungee.ps1)"
+}
+Copy-Item $bungeeLicense (Join-Path $lic 'Bungee-MPL-2.0.txt')
 Copy-Item (Join-Path $root 'crates\soundapp\vendor\fluidsynth\LICENSE') (Join-Path $lic 'FluidSynth-LGPL-2.1.txt')
 Copy-Item (Join-Path $root 'crates\soundapp\vendor\libopenmpt\LICENSE') (Join-Path $lic 'libopenmpt-BSD-3-Clause.txt')
 Copy-Item (Join-Path $root 'crates\soundapp\vendor\ffmpeg-decoder\LICENSE') (Join-Path $lic 'FFmpeg-Decoder-MIT.txt')
+
+$bungeeSourceNotice = @"
+Bungee Basic - MPL-2.0 source and provenance notice
+===================================================
+
+Component : Bungee Basic (Bungee::Stretcher<Bungee::Basic> / Bungee::Stream)
+License   : Mozilla Public License 2.0 (see Bungee-MPL-2.0.txt in this folder)
+Upstream  : https://github.com/bungee-audio-stretch/bungee
+Tag       : $bungeePinTag
+Commit    : $bungeePinCommit
+Submodules: submodules/eigen @ c29c800126982c561e8d0b9255dc65474cd98de3
+            submodules/pffft @ 02fe7715a5bf8bfd914681c53429600f94e0f536
+
+Bungee Basic is third-party MPL-2.0 source (file-level copyleft), statically
+linked into soundapp_r.exe. It was compiled unmodified from a pinned checkout
+of the upstream commit above; no Bungee file is vendored in this repository and
+no Bungee source file was modified. The corresponding Bungee source code is
+available from the upstream URL at the exact commit above.
+
+Our only authored Bungee-facing file is:
+  crates/soundapp/src/bungee_shim.cpp
+It is a small extern "C" adapter over Bungee::Stream<Bungee::Basic> for the
+SoundApp stretcher thread (create/destroy/process/outputPosition/version).
+The build wiring lives in crates/soundapp/build.rs (build_bungee).
+
+If any Bungee file is ever modified in a future build, MPL-2.0 requires
+publishing that modified file.
+"@
+[System.IO.File]::WriteAllText((Join-Path $lic 'Bungee-SOURCE-NOTICE.txt'), $bungeeSourceNotice, (New-Object System.Text.UTF8Encoding $false))
 
 $notice = @"
 soundapp_r distribution - third-party notices
 =============================================
 
  FFmpeg (avformat/avcodec/avutil/swresample/avfilter/avdevice/swscale DLLs)
-   LGPL-2.1-or-later. Runtime DLLs built from the reference SoundApp tree.
-   Source: https://ffmpeg.org
+   Runtime DLLs built from the reference SoundApp tree. Source: https://ffmpeg.org
+   KNOWN DISTRIBUTION BLOCKER - LICENSE INCONSISTENCY (unresolved):
+   The pinned FFmpeg bundle extracted under .deps/ffmpeg-extract is a
+   win64-gpl-shared build whose LICENSE.txt is GPLv3, while this notice and the
+   build tree have described the DLLs as LGPL-2.1-or-later. That conflict
+   (docs/research/time-stretching/04-soundapp-current-state.md section 12.2)
+   must be resolved before distributing a combined work. No proprietary
+   licensing claim is made here.
  FluidSynth (libfluidsynth-3.dll, sndfile.dll)
    LGPL-2.1-or-later. Vendored: crates/soundapp/vendor/fluidsynth
  GeneralUser GS SoundFont (soundfonts/default.sf2)
@@ -115,12 +158,16 @@ soundapp_r distribution - third-party notices
    BSD-3-Clause, statically linked. Vendored: crates/soundapp/vendor/libopenmpt
  ffmpeg-napi-interface decoder bridge
    MIT. Vendored: crates/soundapp/vendor/ffmpeg-decoder
- Rubber Band Library
-   GPL-2.0-or-later, statically linked (R3 engine). Vendored:
-   crates/soundapp/vendor/rubberband. Distributed combined works must comply
-   with GPL-2.0-or-later; noncommercial use is permitted by the license.
+ Bungee Basic
+   MPL-2.0 (file-level copyleft), statically linked - the default Pitch/Time
+   engine. Upstream: https://github.com/bungee-audio-stretch/bungee
+   Tag $bungeePinTag, commit $bungeePinCommit. Compiled unmodified from the
+   pinned .deps/bungee checkout; our only authored Bungee-facing file is
+   crates/soundapp/src/bungee_shim.cpp. See Bungee-MPL-2.0.txt and
+   Bungee-SOURCE-NOTICE.txt in this folder.
  nui (this repository's UI library) and soundapp_r: project licensing is
-   undecided yet - see docs/handover_2026-10-24.md section 9 item 7.
+   undecided yet - see docs/handover_2026-10-24.md section 9 item 7 and
+   docs/research/time-stretching/19-bungee-default-r3-removal.md.
 "@
 [System.IO.File]::WriteAllText((Join-Path $lic 'NOTICES.txt'), $notice, (New-Object System.Text.UTF8Encoding $false))
 

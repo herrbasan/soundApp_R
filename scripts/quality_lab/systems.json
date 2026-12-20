@@ -1,0 +1,145 @@
+{
+  "schema_version": 1,
+  "systems": {
+    "base_r3": {
+      "role": "baseline",
+      "description": "Rubber Band R3 PitchTime via the frozen legacy soundapp --render baseline at target/quality-lab/legacy-r3/soundapp_r.exe (Finer, RT mode, channels-together, formant shifted). The current app is Bungee Basic; {r3_exe} resolves to the ignored pre-migration installation.",
+      "stage_semantics": { "couples_pitch_tempo": false },
+      "formant_policy": "shifted",
+      "length_policy": "rt_lead_tail",
+      "level_reference": true,
+      "param_support": { "pitch_st": [-12, 12], "tempo": [0.5, 2.0], "formant": false },
+      "command": ["{r3_exe}", "--render", "{in}", "--out", "{out}", "--pitch", "{pitch}", "--tempo", "{tempo}"]
+    },
+    "base_r3_formant": {
+      "role": "baseline",
+      "description": "Frozen legacy Rubber Band R3 PitchTime with --formant (OptionFormantPreserved) at target/quality-lab/legacy-r3/soundapp_r.exe; ignored at neutral pitch/tempo. The current app rejects --formant (unsupported).",
+      "stage_semantics": { "couples_pitch_tempo": false },
+      "formant_policy": "preserved",
+      "length_policy": "rt_lead_tail",
+      "level_reference": true,
+      "param_support": { "pitch_st": [-12, 12], "tempo": [0.5, 2.0], "formant": true },
+      "command": ["{r3_exe}", "--render", "{in}", "--out", "{out}", "--pitch", "{pitch}", "--tempo", "{tempo}", "--formant"]
+    },
+    "base_tape": {
+      "role": "baseline",
+      "description": "Offline Tape path (resample: step = tempo * 2^(pitch/12)); offline render forces HQ Lanczos-4, so this is NOT live Tape",
+      "stage_semantics": { "couples_pitch_tempo": true },
+      "formant_policy": "n/a",
+      "length_policy": "rt_lead_tail",
+      "level_reference": false,
+      "param_support": { "pitch_st": [-12, 12], "tempo": [0.5, 2.0], "formant": false },
+      "command": ["{exe}", "--render", "{in}", "--out", "{out}", "--tape", "{pitch}", "--tempo", "{tempo}"]
+    },
+    "base_pass": {
+      "role": "baseline",
+      "description": "Neutral render: FFmpeg decode + resample to 48 kHz float32 stereo, no pitch/tempo stage (decode round-trip)",
+      "stage_semantics": { "couples_pitch_tempo": false },
+      "formant_policy": "n/a",
+      "length_policy": "rt_lead_tail",
+      "level_reference": true,
+      "param_support": { "pitch_st": [0, 0], "tempo": [1.0, 1.0], "formant": false },
+      "command": ["{exe}", "--render", "{in}", "--out", "{out}"]
+    },
+    "cand_tape_naive": {
+      "role": "candidate",
+      "description": "NEGATIVE-CONTROL STAND-IN ONLY: the Tape resampler declared with pitch-preserving semantics (couples_pitch_tempo=false). Exists to exercise the relative-flag pipeline, the report and the blind bundle as a deliberately wrong candidate; its PITCH_OFF / LEN_GROWTH / formant flags are expected by construction.",
+      "stage_semantics": { "couples_pitch_tempo": false },
+      "formant_policy": "shifted",
+      "length_policy": "rt_lead_tail",
+      "level_reference": true,
+      "param_support": { "pitch_st": [-12, 12], "tempo": [0.5, 2.0], "formant": false },
+      "command": ["{exe}", "--render", "{in}", "--out", "{out}", "--tape", "{pitch}", "--tempo", "{tempo}"]
+    },
+    "cand_pv_v0": {
+      "role": "candidate",
+      "description": "soundapp-stretch phase-vocoder prototype via stretch-render.exe (exact output length, transient-freeze phase locking). Configurable candidate: {cand_exe} resolves to target/release/stretch-render.exe unless --cand-exe overrides it; any other command template can replace it without code changes.",
+      "stage_semantics": { "couples_pitch_tempo": false },
+      "formant_policy": "shifted",
+      "length_policy": "exact",
+      "level_reference": true,
+      "param_support": { "pitch_st": [-12, 12], "tempo": [0.5, 2.0], "formant": false },
+      "command": ["{cand_exe}", "--in", "{in}", "--out", "{out}", "--pitch", "{pitch}", "--tempo", "{tempo}"]
+    },
+    "cand_pv_off": {
+      "role": "candidate",
+      "description": "DIAGNOSTIC pure-PV variant: same stretch-render phase vocoder as cand_pv_v0 with --transients off (phase locking disabled; exact output length, formant shifted). Not in any default profile; run explicitly via --systems base_r3,cand_pv_off to isolate pure-PV behaviour.",
+      "stage_semantics": { "couples_pitch_tempo": false },
+      "formant_policy": "shifted",
+      "length_policy": "exact",
+      "level_reference": true,
+      "param_support": { "pitch_st": [-12, 12], "tempo": [0.5, 2.0], "formant": false },
+      "command": ["{cand_exe}", "--in", "{in}", "--out", "{out}", "--pitch", "{pitch}", "--tempo", "{tempo}", "--transients", "off"]
+    },
+    "cand_pv_hps": {
+      "role": "candidate",
+      "description": "soundapp-stretch phase vocoder with HPS transient handling via stretch-render.exe (--transients hps; exact output length, formant shifted). Not in any default profile; run explicitly via --systems base_r3,cand_pv_hps.",
+      "stage_semantics": { "couples_pitch_tempo": false },
+      "formant_policy": "shifted",
+      "length_policy": "exact",
+      "level_reference": true,
+      "param_support": { "pitch_st": [-12, 12], "tempo": [0.5, 2.0], "formant": false },
+      "command": ["{cand_exe}", "--in", "{in}", "--out", "{out}", "--pitch", "{pitch}", "--tempo", "{tempo}", "--transients", "hps"]
+    },
+    "cand_bungee": {
+      "role": "candidate",
+      "description": "Bungee Basic v2.4.43 (pin f52feafedd8e7423982daba1a9a48f7ddfd76f85, MPL-2.0) via scripts/quality_lab/bungee/build.ps1 -> target/release/bungee-render.exe: grain-based STFT phase vocoder with partial phase locking; pitch via resampling (formants shifted), channels combined for shared phase, exact round(N/tempo) length with lead preroll trimmed from output chunk request positions. Pass --cand-exe target/release/bungee-render.exe (default {cand_exe} is stretch-render.exe).",
+      "stage_semantics": { "couples_pitch_tempo": false },
+      "formant_policy": "shifted",
+      "length_policy": "exact",
+      "level_reference": true,
+      "param_support": { "pitch_st": [-12, 12], "tempo": [0.5, 2.0], "formant": false },
+      "command": ["{cand_exe}", "--in", "{in}", "--out", "{out}", "--pitch", "{pitch}", "--tempo", "{tempo}"]
+    },
+    "cand_pv_hps_fix": {
+      "role": "candidate",
+      "description": "soundapp-stretch phase vocoder with the HPS fix transient mode via stretch-render.exe (--transients hps-fix; exact output length, formant shifted). Not in any default profile; run explicitly via --systems base_r3,cand_pv_hps_fix.",
+      "stage_semantics": { "couples_pitch_tempo": false },
+      "formant_policy": "shifted",
+      "length_policy": "exact",
+      "level_reference": true,
+      "param_support": { "pitch_st": [-12, 12], "tempo": [0.5, 2.0], "formant": false },
+      "command": ["{cand_exe}", "--in", "{in}", "--out", "{out}", "--pitch", "{pitch}", "--tempo", "{tempo}", "--transients", "hps-fix"]
+    },
+    "cand_pv_rtpghi": {
+      "role": "candidate",
+      "description": "soundapp-stretch phase vocoder with the RTPGHI transient mode via stretch-render.exe (--transients rtpghi; exact output length, formant shifted). Not in any default profile; run explicitly via --systems base_r3,cand_pv_rtpghi (kill-gate run, not a listening bundle).",
+      "stage_semantics": { "couples_pitch_tempo": false },
+      "formant_policy": "shifted",
+      "length_policy": "exact",
+      "level_reference": true,
+      "param_support": { "pitch_st": [-12, 12], "tempo": [0.5, 2.0], "formant": false },
+      "command": ["{cand_exe}", "--in", "{in}", "--out", "{out}", "--pitch", "{pitch}", "--tempo", "{tempo}", "--transients", "rtpghi"]
+    },
+    "cand_pv_off_f512": {
+      "role": "candidate",
+      "description": "DIAGNOSTIC phase/resolution falsification variant: cand_pv_off with --fft 512 (pure PV, phase locking off; exact output length, formant shifted). Not in any default profile; run explicitly via --systems base_r3,cand_pv_off_f512.",
+      "stage_semantics": { "couples_pitch_tempo": false },
+      "formant_policy": "shifted",
+      "length_policy": "exact",
+      "level_reference": true,
+      "param_support": { "pitch_st": [-12, 12], "tempo": [0.5, 2.0], "formant": false },
+      "command": ["{cand_exe}", "--in", "{in}", "--out", "{out}", "--pitch", "{pitch}", "--tempo", "{tempo}", "--transients", "off", "--fft", "512"]
+    },
+    "cand_pv_off_f1024": {
+      "role": "candidate",
+      "description": "DIAGNOSTIC phase/resolution falsification variant: cand_pv_off with --fft 1024 (pure PV, phase locking off; exact output length, formant shifted). Not in any default profile; run explicitly via --systems base_r3,cand_pv_off_f1024.",
+      "stage_semantics": { "couples_pitch_tempo": false },
+      "formant_policy": "shifted",
+      "length_policy": "exact",
+      "level_reference": true,
+      "param_support": { "pitch_st": [-12, 12], "tempo": [0.5, 2.0], "formant": false },
+      "command": ["{cand_exe}", "--in", "{in}", "--out", "{out}", "--pitch", "{pitch}", "--tempo", "{tempo}", "--transients", "off", "--fft", "1024"]
+    },
+    "cand_pv_off_f4096": {
+      "role": "candidate",
+      "description": "DIAGNOSTIC phase/resolution falsification variant: cand_pv_off with --fft 4096 (pure PV, phase locking off; exact output length, formant shifted). Not in any default profile; run explicitly via --systems base_r3,cand_pv_off_f4096.",
+      "stage_semantics": { "couples_pitch_tempo": false },
+      "formant_policy": "shifted",
+      "length_policy": "exact",
+      "level_reference": true,
+      "param_support": { "pitch_st": [-12, 12], "tempo": [0.5, 2.0], "formant": false },
+      "command": ["{cand_exe}", "--in", "{in}", "--out", "{out}", "--pitch", "{pitch}", "--tempo", "{tempo}", "--transients", "off", "--fft", "4096"]
+    }
+  }
+}

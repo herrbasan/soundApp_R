@@ -7,3 +7,5 @@
 *.png
 
 dist/
+__pycache__/
+*.py[cod]

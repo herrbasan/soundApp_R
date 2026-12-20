@@ -1,11 +1,12 @@
 # soundApp_R & NUI Rust — Agent Briefing
 
+> **2026-12-20 — BUNGEE DEFAULT, R3 REMOVED:** Bungee Basic (third-party MPL-2.0, pinned `.deps/bungee` v2.4.43 `f52feafedd8e7423982daba1a9a48f7ddfd76f85`) is the default and only exposed Pitch/Time engine; the owned native HPS experiment is retained in source/tests but not exposed in the UI; Rubber Band is removed from SoundApp source, build and packaging (`crates/soundapp/vendor/rubberband/` deleted, `StageKind::R3`/`RubberBandStage` gone). Any build now requires the pinned `.deps/bungee` checkout with its `eigen`/`pffft` submodules (`.\scripts\prepare-bungee.ps1`). The quality lab's `base_r3`/`base_r3_formant` render through the ignored frozen legacy exe at `target/quality-lab/legacy-r3/soundapp_r.exe` (`{r3_exe}`), never the current app. The FFmpeg GPL/LGPL license inconsistency remains a distribution blocker. Details: `docs/research/time-stretching/19-bungee-default-r3-removal.md`.
 > **2026-11-29 — nUI EXTRACTION:** `crates/nui` + `crates/nui-demo` moved out into **`D:\DEV\nUI_rust`** (https://github.com/herrbasan/nUI_rust, public) with full subtree history. soundapp consumes nui via path dep `../../../nUI_rust/crates/nui`; CI clones that repo next to the checkout (optional pin: repo variable `NUI_RUST_REF`). Pre-split state here: tag `pre-nui-split` (= `5fbbfa6`, v0.2.6). Extraction commit `b40aabad`; post-split player screenshot **byte-identical** to the pre-split baseline. Details + next steps (nui-shell, nDeck as second consumer): `docs/handover_2026-11-29-nui-extraction.md`.
 > **START HERE:** Read **[`docs/handover_2026-11-10.md`](docs/handover_2026-11-10.md)** — "it quits the moment I interact" was **not** a crash: every field session exited through `request-close`, reached only from Escape, and the Escape edges are generated (release→press gaps of 0.09–0.51 ms, impossible for a human). Fix = the four-signature `escape_ghost_verdict` guard, verified by replaying both measured sessions. Then **[`docs/handover_2026-11-08.md`](docs/handover_2026-11-08.md)** — the playback CPU pass (post-track-end core spin, parking, bulk rtrb, adaptive waveform pacing) and the Monitoring pass (mouse-move analysis freeze root cause, redraw storm, canvas padding). Then **[`docs/handover_2026-11-02.md`](docs/handover_2026-11-02.md)** for the Multi-Track drop fixes, HQ-default change, the dBFS stem VU and the Monitoring OVERVIEW row, **[`docs/handover_2026-10-28.md`](docs/handover_2026-10-28.md)** for the window-toggle root cause, the event log and the output-sample-rate findings, and **[`docs/development_plan.md`](docs/development_plan.md)** for benchmarks, solved rendering/typography/FFmpeg traps, and the longer roadmap. `docs/handover_2026-10-24.md` remains valid for architecture and earlier findings.
 > **ROLLBACK POINT:** `288e29b` (`v0.2.2`) is the last owner-validated build before the Escape fix; `v0.2.5` carries the fix. `v0.2.6` adds the stale-end-of-track load fix (silent auto-advance / next-track stall behind a slow `avformat_open_input`). `v0.2.4` is the broken published release — never download it.
 > **RESOLVED 2026-10-25 (ALPHATAP field box):** frameless-window DWM composition offset — content displaced down/right, metrics healthy. Root cause: winit's undecorated windows carry `WS_CAPTION|WS_THICKFRAME|…`, and this driver stack places the window surface at that style's frame origin while the client claims the whole window. Fixed by stripping the bits + suppressing non-client painting in `crates/nui/src/render.rs`. Measurements, verified matrix and the one open item (native drag/resize) in **[`docs/handover_alphatap-render-offset-2026-10-25.md`](docs/handover_alphatap-render-offset-2026-10-25.md)**.
 
-**Last handover:** 2026-11-10 · **Remote:** `https://github.com/herrbasan/soundApp_R` (branch `master`).
+**Last app handover:** 2026-11-10 · **Engine handover:** [`docs/handover_2026-12-20-bungee-default.md`](docs/handover_2026-12-20-bungee-default.md) · **Remote:** `https://github.com/herrbasan/soundApp_R` (branch `master`). Uncommitted license-independence research is indexed under **Key Documents** below.
 
 ## Diagnostics you will need
 
@@ -47,6 +48,9 @@ This workspace holds **one crate**: `soundapp` (the player application). The reu
 | Document | Purpose |
 |---|---|
 | **[`docs/handover_2026-10-24.md`](docs/handover_2026-10-24.md)** | **Current working state** — implemented engines, accepted behavior, verification checkpoints, and final unverified latency change |
+| [`docs/handover_2026-12-19-native-stretcher.md`](docs/handover_2026-12-19-native-stretcher.md) | Historical license-independence DSP research — decision ledger, listening results, and the opt-in HPS experiment (R3 was default at that time) |
+| [`docs/handover_2026-12-20-bungee-default.md`](docs/handover_2026-12-20-bungee-default.md) | **Current consolidated engine handover** — final product state, decisions, verification, legacy lab baseline, and remaining distribution blocker |
+| [`docs/research/time-stretching/19-bungee-default-r3-removal.md`](docs/research/time-stretching/19-bungee-default-r3-removal.md) | Exact migration record — Bungee Basic default, native HPS retained in source/tests but not exposed in the UI, Rubber Band deleted from source/build/packaging, MPL-2.0 notices |
 | **[`docs/development_plan.md`](docs/development_plan.md)** | Master roadmap & history — benchmarks, solved traps, Phase 1–3 checklist |
 | [`docs/window-toggle-diagnostics.md`](docs/window-toggle-diagnostics.md) | `event_log.txt` line catalogue, reading recipes, and the reproduced lost-first-paint root cause behind "the window never shows" |
 | [`docs/FINDINGS.md`](docs/FINDINGS.md) | Initial M1–M4 POC benchmark numbers and 6 core findings |
@@ -66,7 +70,8 @@ no GitHub Actions release workflow; publishing uploads local artifacts through
 
 ```
 soundApp_R/
-  Cargo.toml              # Workspace root — members: crates/soundapp, crates/soundapp-setup
+  Cargo.toml              # Workspace root — members: crates/soundapp, crates/soundapp-setup,
+                          #   crates/soundapp-stretch (standalone native DSP prototype)
                           #   nui resolves via ../../../nUI_rust/crates/nui (path dep)
   Agents.md               # This file (LLM architectural briefing)
   README.md               # User-facing documentation
@@ -74,14 +79,22 @@ soundApp_R/
   scripts/                # PowerShell 5.1 benchmark/release harnesses (ASCII-only)
                           #   build-local.ps1 = one-command local release build of every nUI_rust
                           #   workspace member + soundapp; -Package adds installer/ZIP, -Publish uploads.
-                          #   local-env.ps1 = shared sibling-nUI + pinned FFmpeg/SoundFont detection;
-                          #   dot-sourced by build-local.ps1 and make-release.ps1 (env overrides win).
+                          #   local-env.ps1 = shared sibling-nUI + pinned FFmpeg/SoundFont + pinned
+                          #   Bungee checkout/submodule detection; dot-sourced by build-local.ps1
+                          #   and make-release.ps1 (env overrides win).
+                          #   prepare-bungee.ps1 = explicit-only clone/checkout of the Bungee pin.
+                          #   quality_lab/ = Python diagnostic lab; base_r3/base_r3_formant render
+                          #   through target/quality-lab/legacy-r3/soundapp_r.exe ({r3_exe}).
   installer/              # Legacy Inno Setup sources and association assets; M3 removal pending
   crates/
+    soundapp-stretch/     # Standalone zero-dependency native time-stretch/pitch candidate + CLI;
+                          #   HPS v2 stays in source/tests but is not exposed in the UI; Bungee
+                          #   Basic is the default and only exposed Pitch/Time engine
     soundapp/             # SoundApp application crate -> soundapp_r.exe
       assets/icons/       # app.ico (embedded resource ID 1) + per-format association icons
       assets/metronome/   # bundled click WAVs
-      build.rs            # Compiles FFmpeg bridge + vendored Rubber Band/libopenmpt; links FluidSynth,
+      build.rs            # Compiles FFmpeg bridge + vendored libopenmpt + pinned Bungee Basic
+                          #   (.deps/bungee, MPL-2.0, eigen/pffft submodules); links FluidSynth,
                           #   embeds app.ico, accepts SOUNDAPP_FFMPEG_* dependency overrides
                           #   and stages runtime DLLs
       src/
@@ -100,7 +113,9 @@ soundApp_R/
                           #   per line): every key event + global-pass decision, window-toggle
                           #   transitions, close/hide paths, and OS-polled focus transitions
         audio.rs          # FFmpeg/libopenmpt/FluidSynth source engines + raw source ring + cpal output
-                          #   + audible-edge Tape/Rubber Band chain (FFmpeg only) + cosine fades/DSP tap
+                          #   + audible-edge Tape / Bungee Basic (default) / native-HPS (internal-only) chain
+                          #   (FFmpeg only; Tape > Pass > native HPS > Bungee, no R3 path)
+                          #   + cosine fades/DSP tap
                           #   + engine-power monitor thread (IAudioClient::Stop after fade drain; condvar
                           #   idle parks; meters gated on engine_stopped)
                           #   + --render offline / --latency-probe harness (scripts/audiotest/)
@@ -109,7 +124,9 @@ soundApp_R/
                           #   (inaudible stems still consume transport frames), per-stem sync telemetry,
                           #   real VU meters, master gain; main player pauses and Mixer close destroys engine
         ffmpeg_bridge.cpp # C ABI bridge over SoundApp's FFmpegDecoder (decode, seek, metadata + embedded
-                          #   cover art decode to 128x128 RGBA, rubberband/atempo filter graph)
+                          #   cover art decode to 128x128 RGBA); no pitch/tempo glue (Rust owns it)
+        bungee_shim.cpp   # Our only authored Bungee-facing file: C ABI over Bungee::Stream<Basic>
+                          #   (create/destroy/process/outputPosition/version); Bungee is MPL-2.0
         midi.rs           # FluidSynth 2.6.1 SoundFont synth + SMF parser/tempo map/sequencer
                           #   (+ note-on collection → Monitoring channel timeline)
         tracker.rs        # libopenmpt 0.8.9 tracked-module source engine
@@ -126,13 +143,14 @@ soundApp_R/
 
 ### The binary (nui & nui-demo now live in nUI_rust)
 
-**`crates/soundapp`** → **`soundapp_r.exe`** — minimalist, fast-opening, low-footprint FFmpeg audio player: `480×278` with controls, `480×221` without (`C`); proportional UI scaling via `+`/`-`/`0`, `Ctrl+Wheel`, or undecorated edge/corner drag. Windows GUI subsystem: double-clicked launches never open a console; launched from a terminal the binary re-attaches to it so harness output stays visible (redirected/piped stdout is untouched). Recent additions (2026-10-28): playlist shuffle with history-back Prev, Multi-Track drop taking over playback, Add-zone drop playing instantly, one global key pass (window toggles + theme + controls + `I` reveal work from any window), Parameters lock/reset on close, persisted window geometry & open state, configurable default start directory (OS Music fallback), 0.2 s cover crossfade, and an engine that actually stops while paused.
+**`crates/soundapp`** → **`soundapp_r.exe`** — minimalist, fast-opening, low-footprint FFmpeg audio player: `480×278` with controls, `480×221` without (`C`); proportional UI scaling via `+`/`-`/`0`, `Ctrl+Wheel`, or undecorated edge/corner drag. Windows GUI subsystem: double-clicked launches never open a console; launched from a terminal the binary re-attaches to it so harness output stays visible (redirected/piped stdout is untouched). Recent additions (2026-10-28): playlist shuffle with history-back Prev, Multi-Track drop taking over playback, Add-zone drop playing instantly, one global key pass (window toggles + theme + controls + `I` reveal work from any window), Parameters lock/reset on close, persisted window geometry & open state, configurable default start directory (OS Music fallback), 0.2 s cover crossfade, and an engine that actually stops while paused. Pitch/Time engines (2026-12-20): Bungee Basic is the default and only exposed engine — Parameters → Pitch / Time has no engine selector or engine text; experimental native HPS is retained in source/tests but not exposed in the UI; the Preserve Formants control is removed (neither engine preserves formants), and `--formant` fails clearly while `--no-formant`/`--bungee` remain accepted compatibility no-ops; default `--render` engine is `bungee`.
 
 **`nui`** (library: renderer `kind = 0..5`, zero-flash `DWMWA_CLOAK` reveal, Swash subpixel text, widgets, layout, window manager) and **`nui-demo`** (`nui_demo.exe`, 6-tab component playground + Inspector + dropzone preview) are documented in `D:\DEV\nUI_rust\Agents.md`. All UI-library work happens there now.
 
 ## Test Media & Remote
 
 - **Primary test media:** `Y:\Test Files` (SMB share). Default startup file `Y:\Test Files\Murr_01.mp3`; fallback `D:\Work\_GIT\SoundApp\_Material\mixer_media\Again\01.m4a`.
+- **Build prerequisites:** sibling `nUI_rust` checkout, `.deps\release` (FFmpeg + SoundFont via `prepare-ci-deps.ps1`), and the pinned `.deps\bungee` checkout (v2.4.43 `f52feafedd8e7423982daba1a9a48f7ddfd76f85`) with its `eigen`/`pffft` submodules (`prepare-bungee.ps1`). `local-env.ps1` validates all of them loudly. Bungee is statically linked; `make-dist.ps1` ships its MPL-2.0 license and a source/provenance notice and surfaces the unresolved FFmpeg GPL/LGPL inconsistency as a distribution blocker.
 - **GitHub remote:** `https://github.com/herrbasan/soundApp_R` (public).
 
 ## Core Design Principles & Rules

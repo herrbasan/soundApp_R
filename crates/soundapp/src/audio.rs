@@ -9,17 +9,16 @@
 // Both push raw interleaved-stereo frames into the 8 s source ring; everything
 // downstream is shared. MIDI / SoundFont synthesis remains parked.
 //
-// Pitch / tempo / formant are applied at the audible edge — downstream of the
+// Pitch / tempo are applied at the audible edge — downstream of the
 // 8 s decode ring, inside the stretcher thread — so they work identically on
 // every source and parameter changes are audible within the ~85 ms output
 // ring, in BOTH modes:
 //   * "Tape" mode resamples the raw stream at a variable rate in the
 //     stretcher thread (`TapeResampler`) — pitch and tempo move together.
-//   * "PitchTime" mode runs the stream through Rubber Band v4.0.0 (R3
-//     "finer" engine, real-time mode — spectral pitch shift + time-stretch),
-//     so pitch and tempo are independent and parameter changes glide without
-//     clicking. Formant preservation is the R3 engine's true formant
-//     preservation.
+//   * "PitchTime" mode runs the stream through Bungee Basic (third-party
+//     MPL-2.0, `BungeeStage`) by default, or the owned native HPS experiment
+//     (`NativeStretchStage`), so pitch and tempo are independent. Neither
+//     preserves formants (the spectrum shifts with pitch).
 // The ring therefore always holds raw decoded frames: a mode switch never
 // re-processes audio the previous mode already shaped.
 //
@@ -225,7 +224,7 @@ pub enum Source {
     Tone { hz: f32 },
 }
 
-/// The shared tape/Rubber-Band parameters apply only to FFmpeg audio at the
+/// The shared tape/PitchTime parameters apply only to FFmpeg audio at the
 /// audible edge. `tracker` and `midi` are the NATIVE source-engine parameter
 /// sets — applied by the decoder thread to the owning engine only and ignored
 /// by the other sources. Native sources bypass the shared post chain entirely,
@@ -237,7 +236,15 @@ pub struct PlaybackParams {
     pub pitch_semitones: f32,
     pub tempo_ratio: f32,
     pub hq: bool,
-    pub formant_preserve: bool,
+    /// Pitch/Time engine selection: `true` = native HPS v2 stretcher
+    /// (`soundapp_stretch`), experimental. Neutral parameters still pass
+    /// through, and Tape still wins.
+    pub native_stretch: bool,
+    /// Pitch/Time engine selection: `true` = Bungee Basic (third-party,
+    /// MPL-2.0, live `Bungee::Stream<Basic>` via `bungee_bridge`), the
+    /// default. `native_stretch` takes precedence when set (the UI keeps them
+    /// mutually exclusive); this flag defaults true and informs log labels.
+    pub bungee_stretch: bool,
     pub tracker: crate::tracker::TrackerParams,
     pub midi: crate::midi::MidiParams,
 }
@@ -251,7 +258,6 @@ impl PlaybackParams {
             mode_tape: false,
             pitch_semitones: 0.0,
             tempo_ratio: 1.0,
-            formant_preserve: false,
             ..*self
         }
     }
@@ -264,7 +270,8 @@ impl Default for PlaybackParams {
             pitch_semitones: 0.0,
             tempo_ratio: 1.0,
             hq: true,
-            formant_preserve: false,
+            native_stretch: false,
+            bungee_stretch: true,
             tracker: crate::tracker::TrackerParams::default(),
             midi: crate::midi::MidiParams::default(),
         }
@@ -735,7 +742,7 @@ pub fn start_with(src: Source, device_name: Option<&str>) -> Result<Audio, Strin
             .map_err(|e| e.to_string())?;
     }
 
-    // Stretcher thread: pulls source frames, applies pitch/tempo/formant one
+    // Stretcher thread: pulls source frames, applies pitch/tempo one
     // chunk from the audible edge, feeds the small output ring.
     {
         let sh = shared.clone();
@@ -1033,251 +1040,6 @@ enum Fade {
 }
 
 // ---------------------------------------------------------------------------
-// Rubber Band FFI + PitchStage implementation
-// ---------------------------------------------------------------------------
-
-/// Minimal bindings over the vendored Rubber Band Library v4.0.0 shim
-/// (`vendor/rubberband/shim.cpp`, compiled with the full upstream library
-/// into the FFmpeg-bridge static lib by `build.rs`). Buffers are
-/// de-interleaved float, lengths are frames on the C side; the stage converts.
-/// License: GPL-2.0-or-later or commercial (see the vendor dir).
-mod rubberband {
-    /// Public `RubberBandStretcher::Options` bits used here.
-    pub const OPTION_PROCESS_REAL_TIME: u32 = 0x0000_0001;
-    pub const OPTION_CHANNELS_TOGETHER: u32 = 0x1000_0000;
-    pub const OPTION_ENGINE_FINER: u32 = 0x2000_0000;
-
-    #[repr(C)]
-    pub struct RbHandle {
-        _private: [u8; 0],
-    }
-
-    extern "C" {
-        fn rb_create(sample_rate: u32, channels: u32, options: u32) -> *mut RbHandle;
-        fn rb_destroy(handle: *mut RbHandle);
-        fn rb_reset(handle: *mut RbHandle);
-        fn rb_set_time_ratio(handle: *mut RbHandle, ratio: f64);
-        fn rb_set_pitch_scale(handle: *mut RbHandle, scale: f64);
-        fn rb_set_formant_preserved(handle: *mut RbHandle, preserved: i32);
-        fn rb_get_start_delay(handle: *mut RbHandle) -> usize;
-        fn rb_available(handle: *mut RbHandle) -> i32;
-        fn rb_process(
-            handle: *mut RbHandle,
-            in_l: *const f32,
-            in_r: *const f32,
-            frames: usize,
-            final_: i32,
-        );
-        fn rb_retrieve(
-            handle: *mut RbHandle,
-            out_l: *mut f32,
-            out_r: *mut f32,
-            frames: usize,
-        ) -> usize;
-    }
-
-    /// Owned engine handle, destroyed on drop. `Send` because the raw handle
-    /// is only ever touched from the owning thread.
-    pub struct Engine {
-        handle: *mut RbHandle,
-    }
-
-    unsafe impl Send for Engine {}
-
-    impl Engine {
-        pub fn new(sample_rate: u32, channels: u32, options: u32) -> Engine {
-            let handle = unsafe { rb_create(sample_rate, channels, options) };
-            assert!(!handle.is_null(), "rb_create returned null");
-            Engine { handle }
-        }
-
-        pub fn reset(&mut self) {
-            unsafe { rb_reset(self.handle) }
-        }
-
-        pub fn set_time_ratio(&mut self, ratio: f64) {
-            unsafe { rb_set_time_ratio(self.handle, ratio) }
-        }
-
-        pub fn set_pitch_scale(&mut self, scale: f64) {
-            unsafe { rb_set_pitch_scale(self.handle, scale) }
-        }
-
-        pub fn set_formant_preserved(&mut self, preserved: bool) {
-            unsafe { rb_set_formant_preserved(self.handle, preserved as i32) }
-        }
-
-        /// Output-domain pipeline delay in frames (RT mode). Depends on the
-        /// current ratios; re-query after ratio changes.
-        pub fn start_delay(&self) -> usize {
-            unsafe { rb_get_start_delay(self.handle) }
-        }
-
-        /// Frames retrievable now; -1 once a final flush has fully drained.
-        pub fn available(&self) -> i32 {
-            unsafe { rb_available(self.handle) }
-        }
-
-        /// Feed one de-interleaved stereo block; `final_` marks end of stream
-        /// (frames may be 0 then).
-        pub fn process(&mut self, in_l: &[f32], in_r: &[f32], final_: bool) {
-            debug_assert_eq!(in_l.len(), in_r.len());
-            unsafe {
-                rb_process(
-                    self.handle,
-                    in_l.as_ptr(),
-                    in_r.as_ptr(),
-                    in_l.len(),
-                    final_ as i32,
-                )
-            }
-        }
-
-        /// Pull up to `out_l.len()` de-interleaved stereo frames; returns the
-        /// frame count actually retrieved.
-        pub fn retrieve(&mut self, out_l: &mut [f32], out_r: &mut [f32]) -> usize {
-            debug_assert_eq!(out_l.len(), out_r.len());
-            unsafe {
-                rb_retrieve(
-                    self.handle,
-                    out_l.as_mut_ptr(),
-                    out_r.as_mut_ptr(),
-                    out_l.len(),
-                )
-            }
-        }
-    }
-
-    impl Drop for Engine {
-        fn drop(&mut self) {
-            unsafe { rb_destroy(self.handle) }
-        }
-    }
-}
-
-/// Streaming pitch/tempo/formant stage over Rubber Band v4.0.0, R3 "finer"
-/// engine in real-time mode with linked stereo processing.
-///
-/// Tempo drives the library time ratio (tempo 2.0 → time ratio 0.5); pitch is
-/// the library pitch scale. Formant preserve maps to `OptionFormantPreserved`
-/// — the R3 engine's true formant preservation. Real-time mode deliberately
-/// skips the start-pad/output-trim protocol: the library's own RT choice
-/// ("better to start with a swoosh than introduce more latency"), so engine
-/// activation is instant and ratio changes never gap the output.
-struct RubberBandStage {
-    engine: rubberband::Engine,
-    tempo: f32,
-    /// Latch: the final-flush drain must not be repeated until reset.
-    drained: bool,
-    /// De-interleave/interleave scratch, owned so steady-state process()
-    /// cycles don't allocate.
-    in_l: Vec<f32>,
-    in_r: Vec<f32>,
-    out_l: Vec<f32>,
-    out_r: Vec<f32>,
-}
-
-/// Frames pulled per retrieve cycle at most.
-const RB_RETRIEVE: usize = 8192;
-
-impl RubberBandStage {
-    fn new(rate: u32) -> Self {
-        let options = rubberband::OPTION_PROCESS_REAL_TIME
-            | rubberband::OPTION_CHANNELS_TOGETHER
-            | rubberband::OPTION_ENGINE_FINER;
-        let engine = rubberband::Engine::new(rate, 2, options);
-        Self {
-            engine,
-            tempo: 1.0,
-            drained: false,
-            in_l: Vec::new(),
-            in_r: Vec::new(),
-            out_l: vec![0.0; RB_RETRIEVE],
-            out_r: vec![0.0; RB_RETRIEVE],
-        }
-    }
-
-    /// Pull everything currently retrievable, interleaving into `out`.
-    fn pull(&mut self, out: &mut Vec<f32>) {
-        loop {
-            let avail = self.engine.available();
-            if avail <= 0 {
-                break;
-            }
-            let want = (avail as usize).min(RB_RETRIEVE);
-            let got = self
-                .engine
-                .retrieve(&mut self.out_l[..want], &mut self.out_r[..want]);
-            if got == 0 {
-                break;
-            }
-            let start = out.len();
-            out.resize(start + got * 2, 0.0);
-            for i in 0..got {
-                out[start + i * 2] = self.out_l[i];
-                out[start + i * 2 + 1] = self.out_r[i];
-            }
-        }
-    }
-}
-
-impl PitchStage for RubberBandStage {
-    fn process(&mut self, input: &[f32], out: &mut Vec<f32>) {
-        let frames = input.len() / 2;
-        if frames == 0 {
-            return;
-        }
-        self.in_l.clear();
-        self.in_r.clear();
-        self.in_l.extend(input.chunks_exact(2).map(|f| f[0]));
-        self.in_r.extend(input.chunks_exact(2).map(|f| f[1]));
-        self.engine.process(&self.in_l, &self.in_r, false);
-        self.pull(out);
-    }
-
-    fn set_pitch(&mut self, semitones: f32) {
-        let s = semitones.clamp(-12.0, 12.0);
-        self.engine.set_pitch_scale(2f64.powf(s as f64 / 12.0));
-    }
-
-    fn set_tempo(&mut self, ratio: f32) {
-        self.tempo = ratio.clamp(0.5, 2.0);
-        // tempo 2.0 = play twice as fast = output duration halved = library
-        // time ratio 1/2.
-        self.engine.set_time_ratio(1.0 / self.tempo as f64);
-    }
-
-    fn set_formant(&mut self, preserve: bool) {
-        self.engine.set_formant_preserved(preserve);
-    }
-
-    fn reset(&mut self) {
-        self.engine.reset();
-        self.drained = false;
-        self.in_l.clear();
-        self.in_r.clear();
-    }
-
-    fn latency_frames(&self, tempo: f32) -> usize {
-        // getStartDelay is output-domain pipeline delay; media frames =
-        // output frames x tempo (output frames per media frame is 1/tempo).
-        (self.engine.start_delay() as f64 * tempo.max(0.1) as f64).round() as usize
-    }
-
-    fn drain(&mut self, out: &mut Vec<f32>) {
-        if self.drained {
-            return;
-        }
-        self.drained = true;
-        // RT-mode EOF: an empty final block flushes the engine; the remaining
-        // output then drains until available() reports completion (-1) or
-        // stops yielding.
-        self.engine.process(&[], &[], true);
-        self.pull(out);
-    }
-}
-
-// ---------------------------------------------------------------------------
 // PitchStage trait (Phase B)
 // ---------------------------------------------------------------------------
 
@@ -1357,8 +1119,6 @@ impl PitchStage for TapeResampler {
         self.tempo_ratio = ratio.clamp(0.5, 2.0);
     }
 
-    fn set_formant(&mut self, _preserve: bool) {}
-
     fn reset(&mut self) {
         self.hist.clear();
         self.pos = 0.0;
@@ -1377,6 +1137,676 @@ impl PitchStage for TapeResampler {
     }
 }
 
+/// Stereo frames pulled per `pull_interleaved` cycle of the native stage.
+const NATIVE_PULL_FRAMES: usize = 4096;
+
+/// Native HPS v2 pitch/time stage: `soundapp_stretch::StretchEngine` with
+/// `TransientMode::Hps`, behind the same `PitchStage` funnel as Bungee and Tape.
+///
+/// The engine's input ring is finite and `push_interleaved` is atomic on
+/// `Full` (it copies nothing), so input the ring cannot take yet is retained
+/// in `pending` and re-offered on later `process`/`drain` calls — no input is
+/// ever dropped. Formant preservation is unsupported (the spectrum shifts).
+struct NativeStretchStage {
+    engine: soundapp_stretch::StretchEngine,
+    /// Interleaved frames not yet accepted by the engine; `pending_head` is the
+    /// front sample offset (always even).
+    pending: Vec<f32>,
+    pending_head: usize,
+    /// Fixed interleaved pull scratch so steady-state processing never allocates.
+    scratch: Vec<f32>,
+    pitch_semitones: f32,
+    tempo_ratio: f32,
+    /// `drain()` reached the end of the tail; further drains are no-ops until
+    /// `reset()` (one-shot contract the stretcher thread's EOF latch relies on).
+    drained: bool,
+    /// `engine.finish()` was called — the engine asserts on pushes afterwards.
+    finish_called: bool,
+    /// Latch for the impossible-state log so a stuck call logs once, not per frame.
+    stuck_logged: bool,
+}
+
+impl NativeStretchStage {
+    fn new(rate: u32) -> Self {
+        let mut config = soundapp_stretch::Config::new(rate);
+        config.transient_mode = soundapp_stretch::TransientMode::Hps;
+        Self {
+            engine: soundapp_stretch::StretchEngine::new(config),
+            pending: Vec::new(),
+            pending_head: 0,
+            scratch: vec![0.0; NATIVE_PULL_FRAMES * 2],
+            pitch_semitones: 0.0,
+            tempo_ratio: 1.0,
+            drained: false,
+            finish_called: false,
+            stuck_logged: false,
+        }
+    }
+
+    fn pending_frames(&self) -> usize {
+        (self.pending.len() - self.pending_head) / 2
+    }
+
+    fn enqueue(&mut self, input: &[f32]) {
+        if input.is_empty() {
+            return;
+        }
+        if self.pending_head == self.pending.len() {
+            self.pending.clear();
+            self.pending_head = 0;
+        } else if self.pending_head > 0 && self.pending_head * 2 >= self.pending.len() {
+            self.pending.drain(..self.pending_head);
+            self.pending_head = 0;
+        }
+        self.pending.extend_from_slice(input);
+    }
+
+    /// Offer the pending front to the engine. A `Full` attempt copied nothing,
+    /// so the attempt size halves until it fits — any free room is used and no
+    /// frames are lost. Returns frames accepted.
+    fn push_pending(&mut self) -> usize {
+        let mut accepted_total = 0usize;
+        loop {
+            let frames = self.pending_frames();
+            if frames == 0 {
+                break;
+            }
+            let mut try_frames = frames;
+            let mut accepted = 0usize;
+            loop {
+                let start = self.pending_head;
+                match self
+                    .engine
+                    .push_interleaved(&self.pending[start..start + try_frames * 2])
+                {
+                    Ok(()) => {
+                        accepted = try_frames;
+                        break;
+                    }
+                    Err(soundapp_stretch::PushError::Full) => {
+                        if try_frames == 1 {
+                            break;
+                        }
+                        try_frames /= 2;
+                    }
+                }
+            }
+            if accepted == 0 {
+                break;
+            }
+            self.pending_head += accepted * 2;
+            accepted_total += accepted;
+        }
+        if self.pending_head == self.pending.len() {
+            self.pending.clear();
+            self.pending_head = 0;
+        }
+        accepted_total
+    }
+
+    /// Pull every frame the engine can produce right now into `out`, through
+    /// the fixed scratch. Returns frames pulled.
+    fn pull_available(&mut self, out: &mut Vec<f32>) -> usize {
+        let mut total = 0usize;
+        loop {
+            let got = self.engine.pull_interleaved(&mut self.scratch);
+            if got == 0 {
+                break;
+            }
+            out.extend_from_slice(&self.scratch[..got * 2]);
+            total += got;
+        }
+        total
+    }
+
+    /// Feed pending input, pulling output whenever the ring is full. Every
+    /// iteration either pushes or pulls at least one frame; a zero-progress
+    /// iteration with input still pending cannot happen with a functioning
+    /// engine (the ring is full, so `pull` must pump), so it is logged loudly
+    /// and the pending audio stays queued for a later call.
+    fn pump(&mut self, out: &mut Vec<f32>) {
+        loop {
+            let pushed = self.push_pending();
+            let pulled = self.pull_available(out);
+            if self.pending_frames() == 0 {
+                break;
+            }
+            if pushed == 0 && pulled == 0 {
+                if !self.stuck_logged {
+                    self.stuck_logged = true;
+                    eprintln!(
+                        "[native-stretch] IMPOSSIBLE: engine accepted 0 and produced 0 with {} frames pending",
+                        self.pending_frames()
+                    );
+                }
+                break;
+            }
+        }
+        if self.pending_frames() == 0 {
+            self.stuck_logged = false;
+        }
+    }
+}
+
+impl PitchStage for NativeStretchStage {
+    fn process(&mut self, input: &[f32], out: &mut Vec<f32>) {
+        // After a completed drain the engine forbids pushes until reset. New
+        // input at that point is a source restart without a flush (loop turned
+        // on after the track ended) — start a fresh engine segment.
+        if self.finish_called && !input.is_empty() {
+            self.reset();
+        }
+        self.enqueue(input);
+        self.pump(out);
+    }
+
+    fn set_pitch(&mut self, semitones: f32) {
+        self.pitch_semitones = semitones;
+        self.engine.set_params(soundapp_stretch::Params {
+            pitch_semitones: self.pitch_semitones,
+            tempo_ratio: self.tempo_ratio,
+        });
+    }
+
+    fn set_tempo(&mut self, ratio: f32) {
+        self.tempo_ratio = ratio;
+        self.engine.set_params(soundapp_stretch::Params {
+            pitch_semitones: self.pitch_semitones,
+            tempo_ratio: self.tempo_ratio,
+        });
+    }
+
+    fn reset(&mut self) {
+        self.engine.reset();
+        self.pending.clear();
+        self.pending_head = 0;
+        self.scratch.fill(0.0);
+        self.drained = false;
+        self.finish_called = false;
+        self.stuck_logged = false;
+    }
+
+    /// Media frames held but not yet emitted: engine-internal latency plus
+    /// input still queued in `pending` for ring room.
+    fn latency_frames(&self, _tempo: f32) -> usize {
+        self.engine.latency_media_frames() + self.pending_frames()
+    }
+
+    fn drain(&mut self, out: &mut Vec<f32>) {
+        if self.drained {
+            return;
+        }
+        // Accept the remaining pending input before finish(): pushes after
+        // finish() assert inside the engine.
+        loop {
+            let pushed = self.push_pending();
+            let pulled = self.pull_available(out);
+            if self.pending_frames() == 0 {
+                break;
+            }
+            if pushed == 0 && pulled == 0 {
+                if !self.stuck_logged {
+                    self.stuck_logged = true;
+                    eprintln!(
+                        "[native-stretch] IMPOSSIBLE: drain stalled with {} frames pending; finish deferred",
+                        self.pending_frames()
+                    );
+                }
+                // Not drained: a later drain() retries, reset() re-arms cleanly.
+                return;
+            }
+        }
+        if !self.finish_called {
+            self.finish_called = true;
+            self.engine.finish();
+        }
+        // Exhaust the end-of-stream tail.
+        loop {
+            let got = self.engine.pull_interleaved(&mut self.scratch);
+            if got == 0 {
+                break;
+            }
+            out.extend_from_slice(&self.scratch[..got * 2]);
+        }
+        if self.engine.is_finished() {
+            self.drained = true;
+        } else if !self.stuck_logged {
+            self.stuck_logged = true;
+            eprintln!(
+                "[native-stretch] IMPOSSIBLE: tail pull returned 0 before finish() completed"
+            );
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Bungee Basic FFI + PitchStage implementation
+// ---------------------------------------------------------------------------
+
+/// Minimal bindings over the `bungee_bridge` static lib (`src/bungee_shim.cpp`
+/// wraps `Bungee::Stream<Bungee::Basic>`). Bungee is third-party MPL-2.0
+/// source compiled unmodified from the pinned `.deps/bungee` checkout.
+mod bungee {
+    use std::ffi::CStr;
+    use std::os::raw::c_char;
+
+    #[repr(C)]
+    pub struct BungeeHandle {
+        _private: [u8; 0],
+    }
+
+    extern "C" {
+        fn bungee_create(sample_rate: i32, max_input_frames: i32) -> *mut BungeeHandle;
+        fn bungee_destroy(handle: *mut BungeeHandle);
+        fn bungee_process(
+            handle: *mut BungeeHandle,
+            in_l: *const f32,
+            in_r: *const f32,
+            out_l: *mut f32,
+            out_r: *mut f32,
+            input_frames: i32,
+            output_frames_ideal: f64,
+            pitch: f64,
+            out_capacity: i32,
+        ) -> i32;
+        fn bungee_output_position(handle: *const BungeeHandle) -> f64;
+        fn bungee_edition() -> *const c_char;
+        fn bungee_version() -> *const c_char;
+    }
+
+    fn cstr(ptr: *const c_char) -> String {
+        if ptr.is_null() {
+            String::new()
+        } else {
+            unsafe { CStr::from_ptr(ptr) }.to_string_lossy().into_owned()
+        }
+    }
+
+    /// Owned Stretcher + Stream pair. The shim always constructs both fresh in
+    /// `Engine::new`, which is also the reset contract.
+    pub struct Engine {
+        handle: *mut BungeeHandle,
+    }
+
+    /// The handle is only ever touched from its owning thread (stretcher
+    /// thread or offline render).
+    unsafe impl Send for Engine {}
+
+    impl Engine {
+        pub fn new(sample_rate: u32, max_input_frames: usize) -> Engine {
+            assert_eq!(
+                cstr(unsafe { bungee_edition() }),
+                "Basic",
+                "linked Bungee build is not the Basic edition"
+            );
+            let handle =
+                unsafe { bungee_create(sample_rate as i32, max_input_frames as i32) };
+            assert!(
+                !handle.is_null(),
+                "bungee_create failed (rate={sample_rate}, max_input={max_input_frames})"
+            );
+            Engine { handle }
+        }
+
+        /// Feed `input_frames` media frames (de-interleaved L/R, each at least
+        /// that long) or muted input when `input` is `None`; request
+        /// `output_ideal` output frames. `out_l`/`out_r` must hold
+        /// `ceil(output_ideal) + 1` frames. Returns the frames rendered, or the
+        /// shim's negative precondition code.
+        pub fn process(
+            &mut self,
+            input: Option<(&[f32], &[f32])>,
+            out_l: &mut [f32],
+            out_r: &mut [f32],
+            input_frames: usize,
+            output_ideal: f64,
+            pitch: f64,
+        ) -> Result<usize, i32> {
+            debug_assert_eq!(out_l.len(), out_r.len());
+            let (in_l, in_r) = match input {
+                Some((l, r)) => {
+                    debug_assert!(l.len() >= input_frames && r.len() >= input_frames);
+                    (l.as_ptr(), r.as_ptr())
+                }
+                None => (std::ptr::null(), std::ptr::null()),
+            };
+            let got = unsafe {
+                bungee_process(
+                    self.handle,
+                    in_l,
+                    in_r,
+                    out_l.as_mut_ptr(),
+                    out_r.as_mut_ptr(),
+                    input_frames as i32,
+                    output_ideal,
+                    pitch,
+                    out_l.len() as i32,
+                )
+            };
+            if got < 0 {
+                Err(got)
+            } else {
+                Ok(got as usize)
+            }
+        }
+
+        /// Stream::outputPosition() in media (input) frames; NaN until the
+        /// first output frame exists.
+        pub fn output_position(&self) -> f64 {
+            unsafe { bungee_output_position(self.handle) }
+        }
+    }
+
+    impl Drop for Engine {
+        fn drop(&mut self) {
+            unsafe { bungee_destroy(self.handle) };
+        }
+    }
+
+    pub fn version() -> String {
+        cstr(unsafe { bungee_version() })
+    }
+}
+
+/// Input frames per `Bungee::Stream::process` block. The Stream is created
+/// with this as its max input frame count; `BungeeStage::process` splits
+/// larger caller blocks into chunks of this size.
+const BUNGEE_BLOCK_FRAMES: usize = CHUNK_FRAMES;
+/// Per-channel output scratch. With tempo clamped to `>= 0.5`, the ideal
+/// count per block is at most 2x the block, and Stream renders at most
+/// `ceil(ideal) + 1` frames.
+const BUNGEE_SCRATCH_FRAMES: usize = BUNGEE_BLOCK_FRAMES * 2 + 8;
+/// Bound on muted blocks an EOF drain may feed before declaring the engine
+/// stuck. Engine latency is below `maxInputFrameCount` (≈16.4k frames at
+/// 48 kHz), so 256 blocks cover every supported sample rate with large margin.
+const BUNGEE_DRAIN_BLOCK_LIMIT: usize = 256;
+/// Tempo clamp, same domain as the Tape stage.
+const BUNGEE_MIN_TEMPO: f32 = 0.5;
+const BUNGEE_MAX_TEMPO: f32 = 2.0;
+/// Bungee accepts ±48 semitones.
+const BUNGEE_MAX_PITCH_ST: f32 = 48.0;
+
+/// Loud one-time engine banner (edition/version) for the field log.
+static BUNGEE_REPORTED: AtomicBool = AtomicBool::new(false);
+
+/// Bungee Basic pitch/time stage: `Bungee::Stream<Bungee::Basic>` behind the
+/// same `PitchStage` funnel as Tape and native HPS. This is the default
+/// Pitch/Time engine.
+///
+/// Tempo is independent speed: for a block of N media frames the ideal output
+/// count is `N / tempo` at the same in/out rate; pitch is `2^(st/12)`. Bungee
+/// Basic has no formant preservation (the spectrum shifts with pitch).
+///
+/// Streaming is synchronous (Stream buffers its own input and renders on every
+/// call — there is no backpressure). Reset constructs a fresh Stretcher +
+/// Stream; EOF drain feeds muted (nullptr) frames in bounded blocks until the
+/// next output position reaches the media end, so no muted frame is ever
+/// counted as media.
+struct BungeeStage {
+    engine: bungee::Engine,
+    rate: u32,
+    /// De-interleave scratch (one block).
+    in_l: Vec<f32>,
+    in_r: Vec<f32>,
+    /// Interleave scratch: one block's worth of rendered output.
+    out_l: Vec<f32>,
+    out_r: Vec<f32>,
+    pitch_semitones: f32,
+    tempo_ratio: f32,
+    /// Total media frames fed since reset; muted drain frames are not counted.
+    media_fed: u64,
+    /// Position (media/input frames) of the next output frame, from
+    /// `Stream::outputPosition()`. `None` until the first output exists (the
+    /// Stream reports NaN before that).
+    next_position: Option<f64>,
+    /// The one-shot EOF drain completed; further drains are no-ops until
+    /// `reset()`.
+    drained: bool,
+    /// Latch for the impossible-state report: a stuck condition logs once, not
+    /// per frame.
+    stuck_logged: bool,
+}
+
+impl BungeeStage {
+    fn new(rate: u32) -> Self {
+        let engine = bungee::Engine::new(rate, BUNGEE_BLOCK_FRAMES);
+        if !BUNGEE_REPORTED.swap(true, Ordering::Relaxed) {
+            eprintln!(
+                "[bungee] Bungee Basic {} live stream ready ({rate} Hz, block {BUNGEE_BLOCK_FRAMES} frames)",
+                bungee::version()
+            );
+        }
+        Self {
+            engine,
+            rate,
+            in_l: vec![0.0; BUNGEE_BLOCK_FRAMES],
+            in_r: vec![0.0; BUNGEE_BLOCK_FRAMES],
+            out_l: vec![0.0; BUNGEE_SCRATCH_FRAMES],
+            out_r: vec![0.0; BUNGEE_SCRATCH_FRAMES],
+            pitch_semitones: 0.0,
+            tempo_ratio: 1.0,
+            media_fed: 0,
+            next_position: None,
+            drained: false,
+            stuck_logged: false,
+        }
+    }
+
+    fn pitch_scale(&self) -> f64 {
+        2f64.powf(self.pitch_semitones as f64 / 12.0)
+    }
+
+    /// Consume `got` freshly rendered frames from `out_l`/`out_r`. Each frame's
+    /// media position is `start + j * step` (output positions advance by one
+    /// tempo-speed step per output frame). Frames before media position 0 are
+    /// the `preroll()` lead and are dropped; when `media_end` is set (EOF
+    /// drain), frames at/after it are the post-media tail and are dropped.
+    /// Records the next output position for continuity across calls.
+    fn take_output(
+        &mut self,
+        got: usize,
+        declared_speed: f64,
+        media_end: Option<f64>,
+        out: &mut Vec<f32>,
+    ) {
+        if got == 0 {
+            return;
+        }
+        let p_after = self.engine.output_position();
+        if p_after.is_nan() {
+            if !self.stuck_logged {
+                self.stuck_logged = true;
+                eprintln!(
+                    "[bungee] IMPOSSIBLE: {got} frames rendered with NaN outputPosition"
+                );
+            }
+            return;
+        }
+        let start = match self.next_position {
+            Some(p) => p,
+            // First output: back-calculate the block start the same way
+            // upstream `cmd/main.cpp` derives positionBegin from request.speed.
+            None => p_after - got as f64 * declared_speed,
+        };
+        let step = (p_after - start) / got as f64;
+        if !(step > 0.0) {
+            if !self.stuck_logged {
+                self.stuck_logged = true;
+                eprintln!(
+                    "[bungee] IMPOSSIBLE: output position did not advance (start={start}, after={p_after}, frames={got})"
+                );
+            }
+            self.next_position = Some(p_after);
+            return;
+        }
+        for j in 0..got {
+            let p = start + j as f64 * step;
+            if p < 0.0 {
+                continue; // preroll lead before media frame 0
+            }
+            if let Some(end) = media_end {
+                if p >= end {
+                    break; // past the end of the media: trim the EOF tail
+                }
+            }
+            out.push(self.out_l[j]);
+            out.push(self.out_r[j]);
+        }
+        self.next_position = Some(p_after);
+    }
+}
+
+impl PitchStage for BungeeStage {
+    fn process(&mut self, input: &[f32], out: &mut Vec<f32>) {
+        if input.is_empty() {
+            return;
+        }
+        if self.drained {
+            // Media resumed after a completed EOF drain (loop past the end
+            // without a flush): start a fresh Stream segment.
+            self.reset();
+        }
+        let speed = self.tempo_ratio.clamp(BUNGEE_MIN_TEMPO, BUNGEE_MAX_TEMPO) as f64;
+        let pitch = self.pitch_scale();
+        let mut rest = input;
+        while rest.len() >= 2 {
+            let frames = (rest.len() / 2).min(BUNGEE_BLOCK_FRAMES);
+            let block = &rest[..frames * 2];
+            for (i, pair) in block.chunks_exact(2).enumerate() {
+                self.in_l[i] = pair[0];
+                self.in_r[i] = pair[1];
+            }
+            let ideal = frames as f64 / speed;
+            match self.engine.process(
+                Some((&self.in_l[..frames], &self.in_r[..frames])),
+                &mut self.out_l,
+                &mut self.out_r,
+                frames,
+                ideal,
+                pitch,
+            ) {
+                Ok(got) => {
+                    self.media_fed += frames as u64;
+                    self.take_output(got, speed, None, out);
+                }
+                Err(code) => {
+                    if !self.stuck_logged {
+                        self.stuck_logged = true;
+                        eprintln!(
+                            "[bungee] IMPOSSIBLE: process rejected (code {code}, frames={frames}, ideal={ideal:.1})"
+                        );
+                    }
+                }
+            }
+            rest = &rest[frames * 2..];
+        }
+    }
+
+    fn set_pitch(&mut self, semitones: f32) {
+        self.pitch_semitones = semitones.clamp(-BUNGEE_MAX_PITCH_ST, BUNGEE_MAX_PITCH_ST);
+    }
+
+    fn set_tempo(&mut self, ratio: f32) {
+        self.tempo_ratio = ratio.clamp(BUNGEE_MIN_TEMPO, BUNGEE_MAX_TEMPO);
+    }
+
+    fn reset(&mut self) {
+        // Fresh Stretcher + Stream is the proven reset: Stream has no
+        // flush/reset, and a fresh Stream over a used Stretcher aborts inside
+        // upstream's unconditional call-order check (silently — instrumentation
+        // is disabled). Recreating both discards all buffered input/output and
+        // re-arms drain.
+        self.engine = bungee::Engine::new(self.rate, BUNGEE_BLOCK_FRAMES);
+        self.media_fed = 0;
+        self.next_position = None;
+        self.drained = false;
+        self.stuck_logged = false;
+    }
+
+    /// Media frames held by the engine but not yet emitted — position
+    /// correction only. Stream::latency() is `inputPosition - outputPosition`
+    /// in media (input) frames, which is exactly `media_fed - next_position`
+    /// while only media is fed; deriving it from `media_fed` keeps muted
+    /// drain frames out. Before the first output Stream reports NaN (all fed
+    /// media is still buffered), mapped here to `media_fed`.
+    fn latency_frames(&self, _tempo: f32) -> usize {
+        if self.drained {
+            return 0;
+        }
+        match self.next_position {
+            Some(p) => ((self.media_fed as f64) - p).max(0.0).round() as usize,
+            None => self.media_fed as usize,
+        }
+    }
+
+    /// One-shot, finite EOF drain: feed muted blocks (no channel pointers, so
+    /// Stream fills zeros) until the next output position reaches the media
+    /// end. Emits only frames with position in `[0, media_fed)`; muted frames
+    /// never count as media input. Bounded by `BUNGEE_DRAIN_BLOCK_LIMIT`; an
+    /// unfinished drain leaves `drained` clear so a later call continues (no
+    /// duplicate output — emission is position-driven) and `reset()` re-arms.
+    fn drain(&mut self, out: &mut Vec<f32>) {
+        if self.drained {
+            return;
+        }
+        let media_end = self.media_fed as f64;
+        if self.media_fed == 0 {
+            self.drained = true;
+            return;
+        }
+        let tempo = self.tempo_ratio.clamp(BUNGEE_MIN_TEMPO, BUNGEE_MAX_TEMPO) as f64;
+        let ideal = BUNGEE_BLOCK_FRAMES as f64 / tempo;
+        let pitch = self.pitch_scale();
+        let mut blocks = 0usize;
+        while self.next_position.map_or(true, |p| p < media_end) {
+            if blocks >= BUNGEE_DRAIN_BLOCK_LIMIT {
+                if !self.stuck_logged {
+                    self.stuck_logged = true;
+                    eprintln!(
+                        "[bungee] IMPOSSIBLE: EOF drain at {:?} of {media_end} media frames still not complete after {blocks} muted blocks",
+                        self.next_position
+                    );
+                }
+                return;
+            }
+            blocks += 1;
+            let prev = self.next_position;
+            match self.engine.process(
+                None,
+                &mut self.out_l,
+                &mut self.out_r,
+                BUNGEE_BLOCK_FRAMES,
+                ideal,
+                pitch,
+            ) {
+                Ok(got) => {
+                    self.take_output(got, tempo, Some(media_end), out);
+                    if self.next_position == prev && blocks >= 2 {
+                        if !self.stuck_logged {
+                            self.stuck_logged = true;
+                            eprintln!(
+                                "[bungee] IMPOSSIBLE: EOF drain produced no output position advance (got={got}, position={:?})",
+                                self.next_position
+                            );
+                        }
+                        return;
+                    }
+                }
+                Err(code) => {
+                    if !self.stuck_logged {
+                        self.stuck_logged = true;
+                        eprintln!(
+                            "[bungee] IMPOSSIBLE: EOF drain process rejected (code {code})"
+                        );
+                    }
+                    return;
+                }
+            }
+        }
+        self.drained = true;
+    }
+}
+
 /// Which stage currently owns the audible edge.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum StageKind {
@@ -1384,8 +1814,10 @@ enum StageKind {
     Pass,
     /// Tape mode: coupled resampling at the audible edge.
     Tape,
-    /// Pitch/Time with active parameters: Rubber Band R3.
-    R3,
+    /// Pitch/Time with active parameters, native HPS v2 opted in.
+    Native,
+    /// Pitch/Time with active parameters: Bungee Basic (default).
+    Bungee,
 }
 
 impl StageKind {
@@ -1396,8 +1828,10 @@ impl StageKind {
             StageKind::Tape
         } else if neutral {
             StageKind::Pass
+        } else if params.native_stretch {
+            StageKind::Native
         } else {
-            StageKind::R3
+            StageKind::Bungee
         }
     }
 }
@@ -1408,18 +1842,50 @@ impl StageKind {
 /// the raw source ring means a switch never re-processes already-processed
 /// audio.
 struct PitchChain {
-    rb: RubberBandStage,
     tape: TapeResampler,
+    /// Created on the first Native selection — the default Tape/Pass paths
+    /// never pay the native engine's allocation/startup cost.
+    native: Option<NativeStretchStage>,
+    /// Created on the first Bungee selection — default startup/neutral
+    /// playbacks pay no Bungee allocation. Each reset recreates the upstream
+    /// Stretcher + Stream.
+    bungee: Option<BungeeStage>,
+    rate: u32,
     kind: StageKind,
 }
 
 impl PitchChain {
     fn new(rate: u32) -> Self {
         Self {
-            rb: RubberBandStage::new(rate),
             tape: TapeResampler::new(),
+            native: None,
+            bungee: None,
+            rate,
             kind: StageKind::Pass,
         }
+    }
+
+    fn native_stage(&mut self) -> &mut NativeStretchStage {
+        let rate = self.rate;
+        self.native
+            .get_or_insert_with(|| NativeStretchStage::new(rate))
+    }
+
+    fn bungee_stage(&mut self) -> &mut BungeeStage {
+        let rate = self.rate;
+        self.bungee.get_or_insert_with(|| BungeeStage::new(rate))
+    }
+
+    /// Drop every stage's buffered state and return to Pass (flush handshake).
+    fn reset(&mut self) {
+        self.tape.reset();
+        if let Some(n) = self.native.as_mut() {
+            n.reset();
+        }
+        if let Some(b) = self.bungee.as_mut() {
+            b.reset();
+        }
+        self.kind = StageKind::Pass;
     }
 
     /// Feed interleaved-stereo `raw` (media frames); returns the frames to
@@ -1435,7 +1901,8 @@ impl PitchChain {
         if kind != self.kind {
             match kind {
                 StageKind::Tape => self.tape.reset(),
-                StageKind::R3 => self.rb.reset(),
+                StageKind::Native => self.native_stage().reset(),
+                StageKind::Bungee => self.bungee_stage().reset(),
                 StageKind::Pass => {}
             }
             self.kind = kind;
@@ -1450,12 +1917,20 @@ impl PitchChain {
                 self.tape.process(raw, post);
                 post
             }
-            StageKind::R3 => {
-                self.rb.set_pitch(params.pitch_semitones);
-                self.rb.set_tempo(params.tempo_ratio);
-                self.rb.set_formant(params.formant_preserve);
+            StageKind::Native => {
+                let native = self.native_stage();
+                native.set_pitch(params.pitch_semitones);
+                native.set_tempo(params.tempo_ratio);
                 post.clear();
-                self.rb.process(raw, post);
+                native.process(raw, post);
+                post
+            }
+            StageKind::Bungee => {
+                let bungee = self.bungee_stage();
+                bungee.set_pitch(params.pitch_semitones);
+                bungee.set_tempo(params.tempo_ratio);
+                post.clear();
+                bungee.process(raw, post);
                 post
             }
         }
@@ -1466,7 +1941,16 @@ impl PitchChain {
         match StageKind::of(params) {
             StageKind::Pass => 0,
             StageKind::Tape => self.tape.latency_frames(params.tempo_ratio),
-            StageKind::R3 => self.rb.latency_frames(params.tempo_ratio),
+            StageKind::Native => self
+                .native
+                .as_ref()
+                .map(|n| n.latency_frames(params.tempo_ratio))
+                .unwrap_or(0),
+            StageKind::Bungee => self
+                .bungee
+                .as_ref()
+                .map(|b| b.latency_frames(params.tempo_ratio))
+                .unwrap_or(0),
         }
     }
 
@@ -1475,15 +1959,25 @@ impl PitchChain {
         match StageKind::of(params) {
             StageKind::Pass => {}
             StageKind::Tape => self.tape.drain(out),
-            StageKind::R3 => self.rb.drain(out),
+            StageKind::Native => {
+                if let Some(n) = self.native.as_mut() {
+                    n.drain(out);
+                }
+            }
+            StageKind::Bungee => {
+                if let Some(b) = self.bungee.as_mut() {
+                    b.drain(out);
+                }
+            }
         }
     }
 }
 
-/// Swappable streaming pitch/tempo/formant engine. The consumer-side stretcher
+/// Swappable streaming pitch/tempo engine. The consumer-side stretcher
 /// thread drives one implementation; `render_offline` drives the same trait so
-/// offline renders exercise the identical DSP. Implementation: Rubber Band
-/// v4.0.0, R3 "finer" engine, real-time mode (see `RubberBandStage` above).
+/// offline renders exercise the identical DSP. Implementations: Tape
+/// (`TapeResampler`), native HPS (`NativeStretchStage`) and Bungee Basic
+/// (`BungeeStage`).
 pub trait PitchStage: Send {
     /// Feed interleaved-stereo `input`, appending interleaved-stereo frames to
     /// `out`. Input is buffered internally; `out` is expected to be empty on
@@ -1491,7 +1985,6 @@ pub trait PitchStage: Send {
     fn process(&mut self, input: &[f32], out: &mut Vec<f32>);
     fn set_pitch(&mut self, semitones: f32);
     fn set_tempo(&mut self, ratio: f32);
-    fn set_formant(&mut self, preserve: bool);
     /// Drop all buffered state (track change / seek).
     fn reset(&mut self);
     /// Source frames currently held by the engine that have not yet been
@@ -2151,14 +2644,14 @@ fn decoder_thread(
 // Stretcher thread (Phase B)
 // ---------------------------------------------------------------------------
 
-/// Consumer-side pitch/tempo/formant stage. Pulls decoded source frames from
+/// Consumer-side pitch/tempo stage. Pulls decoded source frames from
 /// the big ring and feeds a small output ring (`OUT_RING_SECONDS` deep) that
 /// the cpal callback drains. Because the stage sits one small buffer away from
 /// the speakers, parameter changes become audible within one buffer fill — no
 /// flush, no fade, and the 8 s decode buffer stays valid.
 ///
-/// Runs on its own thread rather than inside the cpal callback: Rubber Band's
-/// R3 engine has non-trivial per-block compute and heap use, while an 80 ms
+/// Runs on its own thread rather than inside the cpal callback: the Bungee
+/// stream's per-block compute and heap use are non-trivial, while an 80 ms
 /// output ring absorbs any scheduling hiccup that would glitch a true RT
 /// callback.
 fn stretcher_thread(
@@ -2198,7 +2691,15 @@ fn stretcher_thread(
                     "[latency] pitch={:+.1} tempo={:.2}{} applied; {:.0} ms of processed audio buffered ahead",
                     p.pitch_semitones,
                     p.tempo_ratio,
-                    if p.mode_tape { " tape" } else { "" },
+                    if p.mode_tape {
+                        " tape"
+                    } else if p.bungee_stretch {
+                        " bungee"
+                    } else if p.native_stretch {
+                        " native-hps"
+                    } else {
+                        ""
+                    },
                     pending as f64 / out_rate as f64 * 1000.0
                 );
             }
@@ -2210,9 +2711,7 @@ fn stretcher_thread(
         if f != seen_flush {
             seen_flush = f;
             while src.pop().is_ok() {}
-            chain.rb.reset();
-            chain.tape.reset();
-            chain.kind = StageKind::Pass;
+            chain.reset();
             scratch.clear();
             carry.clear();
             base = sh.seek_target.load(Ordering::Acquire);
@@ -2705,7 +3204,7 @@ fn write_wav_f32(path: &Path, rate: u32, ch: u16, samples: &[f32]) -> Result<(),
 /// Raw-stereo chunk source for offline rendering: FFmpeg file decode,
 /// native libopenmpt render or native FluidSynth render. One shared
 /// processing loop consumes all three, so a rendered tracker or MIDI file
-/// passes through the exact shared post chain (tape/Rubber Band) that live
+/// passes through the exact shared post chain (tape/PitchTime) that live
 /// playback uses.
 enum OfflineDecoder {
     Ffmpeg {
@@ -2838,7 +3337,7 @@ impl Drop for OfflineDecoder {
 
 /// Render `path` through the exact live DSP path — FFmpeg decode, native
 /// libopenmpt render or native FluidSynth render → the `PitchChain` (tape
-/// resampling or Rubber Band R3) at the audible edge — as fast as the CPU
+/// resampling, Bungee Basic default or native HPS) at the audible edge — as fast as the CPU
 /// allows, with no audio device and no ring buffer, and write a float32 WAV.
 /// `limit_secs` caps the source duration (for long files under test).
 /// Tracker/MIDI files apply only their native parameter set; shared audio
@@ -2951,7 +3450,6 @@ mod tests {
             mode_tape: true,
             pitch_semitones: 12.0,
             tempo_ratio: 2.0,
-            formant_preserve: true,
             ..Default::default()
         };
         let native = params.for_native_source();
@@ -2960,47 +3458,76 @@ mod tests {
         assert_eq!(native.midi, params.midi);
     }
 
-    /// Stage-level quality gate: 3 s of 440 Hz at -9 dBFS at pitch +5
-    /// through `RubberBandStage` with formant shifted (the default mode).
-    /// Guards the R3 wiring end-to-end: deinterleave, ratios, retrieve,
-    /// interleave. True formant preservation legitimately changes a pure
-    /// sine's level (it re-aligns the spectral envelope), so the gate pins
-    /// the shifted mode where a clean +5 semitone tone must come through.
     #[test]
-    fn r3_stage_pitch_quality_gate() {
+    fn native_stretch_is_opt_in_and_stage_precedence_holds() {
+        let active = PlaybackParams {
+            pitch_semitones: 5.0,
+            tempo_ratio: 1.0,
+            ..Default::default()
+        };
+        // Default active Pitch/Time is Bungee (default flag true); the native
+        // engine is opt-in and wins whenever its flag is set.
+        assert!(!PlaybackParams::default().native_stretch);
+        assert!(PlaybackParams::default().bungee_stretch);
+        assert_eq!(StageKind::of(&active), StageKind::Bungee);
+        assert_eq!(
+            StageKind::of(&PlaybackParams {
+                native_stretch: true,
+                ..active
+            }),
+            StageKind::Native
+        );
+        // Tape still wins over the native flag.
+        assert_eq!(
+            StageKind::of(&PlaybackParams {
+                mode_tape: true,
+                native_stretch: true,
+                ..active
+            }),
+            StageKind::Tape
+        );
+        // Neutral params stay Pass even with the flag set; native sources force
+        // neutral shared params, so they remain Pass with the flag stored.
+        assert_eq!(
+            StageKind::of(&PlaybackParams {
+                native_stretch: true,
+                ..Default::default()
+            }),
+            StageKind::Pass
+        );
+        assert_eq!(
+            StageKind::of(
+                &PlaybackParams {
+                    native_stretch: true,
+                    ..active
+                }
+                .for_native_source()
+            ),
+            StageKind::Pass
+        );
+        // The default chain allocates neither engine until an active stage is entered.
+        let chain = PitchChain::new(48_000);
+        assert!(chain.native.is_none());
+        assert!(chain.bungee.is_none());
+    }
+
+    /// Native HPS adapter gate: the same 3 s 440 Hz +5 st probe as the Bungee
+    /// gate, driven through `NativeStretchStage` — proves the streaming adapter
+    /// feeds the engine, applies the pitch, drains one-shot, and re-arms on reset.
+    #[test]
+    fn native_hps_stage_pitch_quality_and_drain_lifecycle() {
         let rate = 48_000u32;
         let frames = rate as usize * 3;
         let f0 = 440.0f64;
         let semi = 5.0f64;
         let expect = f0 * 2f64.powf(semi / 12.0);
-
-        let params = PlaybackParams {
-            pitch_semitones: 5.0,
-            tempo_ratio: 1.0,
-            formant_preserve: false,
-            ..Default::default()
-        };
-        // Output-domain pipeline delay for the report (ratio-dependent).
-        {
-            let mut eng = rubberband::Engine::new(
-                rate,
-                2,
-                rubberband::OPTION_PROCESS_REAL_TIME
-                    | rubberband::OPTION_CHANNELS_TOGETHER
-                    | rubberband::OPTION_ENGINE_FINER,
-            );
-            eng.set_time_ratio(1.0);
-            eng.set_pitch_scale(2f64.powf(semi / 12.0));
-            let d_shift = eng.start_delay();
-            eng.set_time_ratio(2.0);
-            let d_stretch = eng.start_delay();
-            eprintln!(
-                "[quality] r3 start delay: {:.1} ms @ pitch+5 tempo1, {:.1} ms @ pitch+5 tempo0.5",
-                d_shift as f64 / rate as f64 * 1000.0,
-                d_stretch as f64 / rate as f64 * 1000.0,
-            );
-        }
-        let mut stage = RubberBandStage::new(rate);
+        let mut stage = NativeStretchStage::new(rate);
+        assert_eq!(
+            stage.engine.config().transient_mode,
+            soundapp_stretch::TransientMode::Hps
+        );
+        stage.set_pitch(semi as f32);
+        stage.set_tempo(1.0);
         let mut mono: Vec<f32> = Vec::new();
         let mut post: Vec<f32> = Vec::new();
         let mut phase = 0.0f64;
@@ -3015,19 +3542,29 @@ mod tests {
                     phase -= 1.0;
                 }
                 raw.push(v);
-                raw.push(v);
+                raw.push(-0.6 * v); // non-neutral stereo image
             }
-            stage.set_pitch(params.pitch_semitones);
-            stage.set_tempo(params.tempo_ratio);
-            stage.set_formant(params.formant_preserve);
             post.clear();
             stage.process(&raw, &mut post);
             mono.extend(post.chunks_exact(2).map(|f| f[0]));
             fed += block;
         }
+        assert_eq!(stage.pending_frames(), 0, "adapter left input unaccepted");
+        let latency_mid = stage.latency_frames(1.0);
+        assert!(latency_mid > 0, "active engine reported zero latency");
         post.clear();
         stage.drain(&mut post);
         mono.extend(post.chunks_exact(2).map(|f| f[0]));
+        let after_first_drain = mono.len();
+        let mut again = Vec::new();
+        stage.drain(&mut again);
+        assert!(
+            again.is_empty(),
+            "second drain emitted {} samples",
+            again.len()
+        );
+        assert_eq!(mono.len(), after_first_drain);
+
         let n = mono.len();
         let rms =
             (mono.iter().map(|v| (*v as f64) * (*v as f64)).sum::<f64>() / n.max(1) as f64).sqrt();
@@ -3048,15 +3585,12 @@ mod tests {
             ((s1 * s1 + s2 * s2 - coeff * s1 * s2) / (mid.len() as f64).powi(2)).sqrt()
         };
         eprintln!(
-            "[quality] r3 shifted: out={n}f rms={:+.1}dBFS g({expect:.0}Hz)={:.4} g({f0:.0}Hz)={:.4}",
+            "[quality] native-hps shifted: out={n}f rms={:+.1}dBFS g({expect:.0}Hz)={:.4} g({f0:.0}Hz)={:.4}",
             20.0 * rms.log10(),
             g(expect),
             g(f0),
         );
-        assert!(
-            mono.iter().all(|v| v.is_finite()),
-            "stage produced non-finite samples"
-        );
+        assert!(mono.iter().all(|v| v.is_finite()), "non-finite samples");
         assert!(n > frames, "stage produced no meaningful output");
         let rms_db = 20.0 * rms.log10();
         assert!(rms_db > -16.0, "output level collapsed: {rms_db:.1} dBFS");
@@ -3070,6 +3604,593 @@ mod tests {
             "residual at original pitch too high: {:.4}",
             g(f0)
         );
+
+        // reset re-arms the one-shot drain and the processing path.
+        stage.reset();
+        let mut rerun = Vec::new();
+        let mut raw = Vec::with_capacity(rate as usize * 2);
+        for i in 0..rate as usize {
+            let v = (2.0 * std::f64::consts::PI * f0 * i as f64 / rate as f64).sin() as f32 * 0.5;
+            raw.push(v);
+            raw.push(v);
+        }
+        let mut first = Vec::new();
+        for chunk in raw.chunks(2048 * 2) {
+            stage.process(chunk, &mut first);
+        }
+        let mut tail = Vec::new();
+        stage.drain(&mut tail);
+        rerun.extend_from_slice(&first);
+        rerun.extend_from_slice(&tail);
+        assert!(rerun.len() > 0, "reset did not re-arm the native stage");
+        assert!(rerun.iter().all(|v| v.is_finite()));
+        let mut second_tail = Vec::new();
+        stage.drain(&mut second_tail);
+        assert!(second_tail.is_empty(), "drain re-armed itself after reset");
+    }
+
+    /// Adapter back-pressure: one chunk larger than the engine's input ring
+    /// forces `PushError::Full`. The adapter must retain the unaccepted tail,
+    /// pull output, re-offer it, and account it in latency — nothing dropped.
+    #[test]
+    fn native_hps_stage_retains_input_when_engine_ring_is_full() {
+        let rate = 48_000u32;
+        let frames = 20_000usize; // > engine ring cap (~16.4k frames at 48 kHz)
+        let mut stage = NativeStretchStage::new(rate);
+        stage.set_pitch(5.0);
+        stage.set_tempo(1.0);
+        let mut raw = Vec::with_capacity(frames * 2);
+        for i in 0..frames {
+            let v =
+                (2.0 * std::f64::consts::PI * 440.0 * i as f64 / rate as f64).sin() as f32 * 0.3;
+            raw.push(v);
+            raw.push(v);
+        }
+        let mut out = Vec::new();
+        stage.process(&raw, &mut out);
+        let streaming_out = out.len() / 2;
+        assert!(
+            streaming_out > 0,
+            "adapter produced no output while input was pending"
+        );
+        assert!(out.iter().all(|v| v.is_finite()));
+        let mut tail = Vec::new();
+        stage.drain(&mut tail);
+        assert_eq!(stage.pending_frames(), 0, "pending input was dropped");
+        out.extend_from_slice(&tail);
+        assert!(out.iter().all(|v| v.is_finite()));
+        let produced = out.len() / 2;
+        eprintln!(
+            "[full] in={frames}f streaming_out={streaming_out}f drained={}f total={produced}f",
+            tail.len() / 2
+        );
+        // Time-preserving pitch shift: every input frame returns (within the
+        // engine's boundary tolerance), so no input was lost to Full.
+        assert!(
+            produced + 2048 >= frames && produced <= frames + 4096,
+            "output frame count {produced} does not match input {frames}"
+        );
+        assert!(out.iter().any(|v| v.abs() > 1e-3), "output was silent");
+        let mut again = Vec::new();
+        stage.drain(&mut again);
+        assert!(again.is_empty(), "drain was not one-shot");
+    }
+
+    /// Goertzel magnitude at `hz` over `mono` at `rate` (same formulation as
+    /// the inline native probes).
+    fn goertzel_gain(mono: &[f32], rate: u32, hz: f64) -> f64 {
+        if mono.is_empty() {
+            return 0.0;
+        }
+        let k = 2.0 * std::f64::consts::PI * hz / rate as f64;
+        let coeff = 2.0 * k.cos();
+        let (mut s1, mut s2) = (0.0f64, 0.0f64);
+        for &v in mono {
+            let s0 = v as f64 + coeff * s1 - s2;
+            s2 = s1;
+            s1 = s0;
+        }
+        ((s1 * s1 + s2 * s2 - coeff * s1 * s2) / (mono.len() as f64).powi(2)).sqrt()
+    }
+
+    /// Drive `stage` with `frames` of a stereo sine (R = `right_gain` x L) in
+    /// `block`-frame chunks; returns the interleaved stereo output of
+    /// `process()` (the caller drains).
+    fn feed_sine_stage(
+        stage: &mut dyn PitchStage,
+        rate: u32,
+        frames: usize,
+        f0: f64,
+        amp: f32,
+        right_gain: f32,
+        block: usize,
+    ) -> Vec<f32> {
+        let mut out = Vec::new();
+        let mut post = Vec::new();
+        let mut phase = 0.0f64;
+        let mut fed = 0usize;
+        while fed < frames {
+            let n = block.min(frames - fed);
+            let mut raw = Vec::with_capacity(n * 2);
+            for _ in 0..n {
+                let v = (phase * 2.0 * std::f64::consts::PI).sin() as f32 * amp;
+                phase += f0 / rate as f64;
+                if phase >= 1.0 {
+                    phase -= 1.0;
+                }
+                raw.push(v);
+                raw.push(right_gain * v);
+            }
+            post.clear();
+            stage.process(&raw, &mut post);
+            out.extend_from_slice(&post);
+            fed += n;
+        }
+        out
+    }
+
+    /// Bungee default + dispatch: StageKind precedence
+    /// (Tape > Pass > Native > Bungee default), and lazy allocation — the
+    /// default chain holds no Bungee stage until an active Pitch/Time chunk
+    /// actually enters Bungee.
+    #[test]
+    fn bungee_is_default_and_stage_precedence_holds() {
+        let active = PlaybackParams {
+            pitch_semitones: 5.0,
+            tempo_ratio: 1.0,
+            ..Default::default()
+        };
+        assert!(PlaybackParams::default().bungee_stretch);
+        assert!(!PlaybackParams::default().native_stretch);
+        assert_eq!(StageKind::of(&active), StageKind::Bungee);
+        // Even with the bungee flag cleared, active Pitch/Time is Bungee: there
+        // is no legacy-engine fallback and no invalid no-engine state.
+        assert_eq!(
+            StageKind::of(&PlaybackParams {
+                bungee_stretch: false,
+                ..active
+            }),
+            StageKind::Bungee
+        );
+        // Native HPS wins when opted in (the UI keeps the flags exclusive).
+        assert_eq!(
+            StageKind::of(&PlaybackParams {
+                bungee_stretch: true,
+                native_stretch: true,
+                ..active
+            }),
+            StageKind::Native
+        );
+        // Tape still wins over both Pitch/Time engines.
+        assert_eq!(
+            StageKind::of(&PlaybackParams {
+                mode_tape: true,
+                bungee_stretch: true,
+                ..active
+            }),
+            StageKind::Tape
+        );
+        // Neutral params stay Pass even with the flags set; native sources
+        // force neutral shared params, so they stay Pass too.
+        assert_eq!(
+            StageKind::of(&PlaybackParams {
+                bungee_stretch: true,
+                ..Default::default()
+            }),
+            StageKind::Pass
+        );
+        assert_eq!(
+            StageKind::of(
+                &PlaybackParams {
+                    bungee_stretch: true,
+                    ..active
+                }
+                .for_native_source()
+            ),
+            StageKind::Pass
+        );
+        let chain = PitchChain::new(48_000);
+        assert!(chain.bungee.is_none(), "default chain allocated Bungee");
+        assert!(chain.native.is_none());
+    }
+
+    /// Bungee adapter gate (modeled on the native HPS gate): 3 s of 440 Hz at
+    /// -9 dBFS at pitch +5 through `BungeeStage`, driven with a non-neutral
+    /// stereo image. Proves the streaming adapter deinterleaves/interleaves
+    /// correctly, applies pitch independently of tempo, drains one-shot, and
+    /// re-arms on reset.
+    #[test]
+    fn bungee_stage_pitch_quality_and_drain_lifecycle() {
+        let rate = 48_000u32;
+        let frames = rate as usize * 3;
+        let f0 = 440.0f64;
+        let semi = 5.0f64;
+        let expect = f0 * 2f64.powf(semi / 12.0);
+        let mut stage = BungeeStage::new(rate);
+        stage.set_pitch(semi as f32);
+        stage.set_tempo(1.0);
+        let mut out =
+            feed_sine_stage(&mut stage, rate, frames, f0, 0.35355, -0.6, CHUNK_FRAMES);
+        assert!(out.iter().all(|v| v.is_finite()), "non-finite streaming samples");
+        assert!(
+            stage.latency_frames(1.0) > 0,
+            "active Bungee stage reported zero latency"
+        );
+        let pre_drain = out.len() / 2;
+        assert!(
+            pre_drain < frames,
+            "streaming output {pre_drain}f exceeded media {frames}f"
+        );
+        let mut post = Vec::new();
+        stage.drain(&mut post);
+        assert!(!post.is_empty(), "drain emitted nothing");
+        out.extend_from_slice(&post);
+        let after_first_drain = out.len();
+        let mut again = Vec::new();
+        stage.drain(&mut again);
+        assert!(
+            again.is_empty(),
+            "second drain emitted {} samples",
+            again.len()
+        );
+        assert_eq!(out.len(), after_first_drain);
+        assert_eq!(stage.latency_frames(1.0), 0, "drained stage still reports latency");
+        assert!(out.iter().all(|v| v.is_finite()), "non-finite drained samples");
+
+        let produced = out.len() / 2;
+        let mono: Vec<f32> = out.chunks_exact(2).map(|f| f[0]).collect();
+        let n = mono.len();
+        let rms =
+            (mono.iter().map(|v| (*v as f64) * (*v as f64)).sum::<f64>() / n.max(1) as f64).sqrt();
+        let mid = &mono[(n / 2).min(n.saturating_sub(rate as usize))..];
+        let mid = &mid[..mid.len().min(rate as usize)];
+        let g = |f: f64| goertzel_gain(mid, rate, f);
+        eprintln!(
+            "[quality] bungee shifted: out={n}f (media {frames}f) rms={:+.1}dBFS g({expect:.0}Hz)={:.4} g({f0:.0}Hz)={:.4}",
+            20.0 * rms.log10(),
+            g(expect),
+            g(f0),
+        );
+        assert!(
+            (produced as i64 - frames as i64).abs() <= 2,
+            "Bungee output {produced}f does not match media {frames}f at pitch/tempo 1"
+        );
+        let rms_db = 20.0 * rms.log10();
+        assert!(rms_db > -16.0, "output level collapsed: {rms_db:.1} dBFS");
+        assert!(
+            g(expect) > 0.12,
+            "shifted tone missing: g({expect:.0}Hz)={:.4}",
+            g(expect)
+        );
+        assert!(
+            g(f0) < 0.005,
+            "residual at original pitch too high: {:.4}",
+            g(f0)
+        );
+        // Linked stereo: the R = -0.6 L image survives the shift.
+        let mid_start = (n / 2).min(n.saturating_sub(rate as usize));
+        let mid_end = mid_start + mid.len();
+        let stereo_err = out[mid_start * 2..mid_end * 2]
+            .chunks_exact(2)
+            .map(|f| (f[1] + 0.6 * f[0]).abs())
+            .fold(0.0f32, f32::max);
+        eprintln!("[quality] bungee stereo max |R + 0.6 L| = {stereo_err:.4}");
+        assert!(stereo_err < 0.02, "stereo image lost: max error {stereo_err}");
+
+        // reset re-arms the one-shot drain and the processing path.
+        stage.reset();
+        assert_eq!(stage.latency_frames(1.0), 0, "reset kept latency state");
+        let rerun = feed_sine_stage(&mut stage, rate, rate as usize, f0, 0.5, 1.0, 2048);
+        assert!(!rerun.is_empty(), "reset did not re-arm the Bungee stage");
+        assert!(rerun.iter().all(|v| v.is_finite()));
+        let mut tail = Vec::new();
+        stage.drain(&mut tail);
+        assert!(!tail.is_empty(), "drain after reset produced no tail");
+        let mut second_tail = Vec::new();
+        stage.drain(&mut second_tail);
+        assert!(second_tail.is_empty(), "drain re-armed itself after reset");
+        // Reset is equivalent to a fresh stage: identical input, identical frames.
+        let mut fresh = BungeeStage::new(rate);
+        fresh.set_pitch(semi as f32);
+        fresh.set_tempo(1.0);
+        let fresh_out = feed_sine_stage(&mut fresh, rate, rate as usize, f0, 0.5, 1.0, 2048);
+        assert_eq!(
+            rerun, fresh_out,
+            "reset Bungee stage differed from a fresh Bungee stage"
+        );
+    }
+
+    /// Bungee tempo contract: duration tracks media/tempo within Stream's
+    /// floor/ceil tolerance at 0.5 and 1.25, pitch stays independent of tempo,
+    /// a hard amplitude step lands at the stretched time, and drain is
+    /// one-shot for both ratios.
+    #[test]
+    fn bungee_stage_tempo_duration_alignment_and_pitch_independence() {
+        let rate = 48_000u32;
+        let frames = rate as usize * 3;
+        let f0 = 440.0f64;
+        let semi = 5.0f64;
+        let expect = f0 * 2f64.powf(semi / 12.0);
+        for tempo in [0.5f32, 1.25f32] {
+            let mut stage = BungeeStage::new(rate);
+            stage.set_pitch(semi as f32);
+            stage.set_tempo(tempo);
+            let mut out =
+                feed_sine_stage(&mut stage, rate, frames, f0, 0.35355, 1.0, CHUNK_FRAMES);
+            let mut tail = Vec::new();
+            stage.drain(&mut tail);
+            out.extend_from_slice(&tail);
+            let produced = out.len() / 2;
+            let expected = (frames as f64 / tempo as f64).round() as i64;
+            eprintln!(
+                "[tempo] bungee tempo={tempo} out={produced}f expected={expected}f diff={}",
+                produced as i64 - expected
+            );
+            assert!(out.iter().all(|v| v.is_finite()));
+            assert!(
+                (produced as i64 - expected).abs() <= 2,
+                "tempo {tempo}: {produced}f vs expected {expected}f"
+            );
+            let mono: Vec<f32> = out.chunks_exact(2).map(|f| f[0]).collect();
+            let n = mono.len();
+            let mid = &mono[n / 2 - rate as usize / 2..n / 2 + rate as usize / 2];
+            let g = |f: f64| goertzel_gain(mid, rate, f);
+            // Pitch is independent of tempo: same +5 st target at 0.5x and 1.25x.
+            assert!(
+                g(expect) > 0.12,
+                "tempo {tempo}: shifted tone missing g({expect:.0}Hz)={:.4}",
+                g(expect)
+            );
+            assert!(
+                g(f0) < 0.005,
+                "tempo {tempo}: residual at original pitch {:.4}",
+                g(f0)
+            );
+            let mut again = Vec::new();
+            stage.drain(&mut again);
+            assert!(again.is_empty(), "tempo {tempo}: drain was not one-shot");
+        }
+
+        // Alignment: 3 s of 440 Hz where the amplitude steps from 0.5 to 0 at
+        // 1.5 s, tempo 1.25 -> the step must appear near 1.5 / 1.25 = 1.2 s.
+        let tempo = 1.25f32;
+        let step_at = 1.5f64;
+        let mut stage = BungeeStage::new(rate);
+        stage.set_tempo(tempo);
+        let mut out = Vec::new();
+        let mut post = Vec::new();
+        let mut phase = 0.0f64;
+        let mut fed = 0usize;
+        while fed < frames {
+            let n = CHUNK_FRAMES.min(frames - fed);
+            let mut raw = Vec::with_capacity(n * 2);
+            for _ in 0..n {
+                let t = (fed + raw.len() / 2) as f64 / rate as f64;
+                let amp = if t < step_at { 0.5f32 } else { 0.0 };
+                let v = (phase * 2.0 * std::f64::consts::PI).sin() as f32 * amp;
+                phase += f0 / rate as f64;
+                if phase >= 1.0 {
+                    phase -= 1.0;
+                }
+                raw.push(v);
+                raw.push(v);
+            }
+            post.clear();
+            stage.process(&raw, &mut post);
+            out.extend_from_slice(&post);
+            fed += n;
+        }
+        post.clear();
+        stage.drain(&mut post);
+        out.extend_from_slice(&post);
+        let mono: Vec<f32> = out.chunks_exact(2).map(|f| f[0]).collect();
+        let win = rate as usize / 50; // 20 ms
+        let mut step_out_sec = None;
+        for (i, w) in mono.chunks_exact(win).enumerate() {
+            let sec = i as f64 * win as f64 / rate as f64;
+            if sec < 0.5 {
+                continue;
+            }
+            let rms = (w.iter().map(|v| (*v as f64).powi(2)).sum::<f64>() / w.len() as f64).sqrt();
+            if rms < 0.02 {
+                step_out_sec = Some(sec);
+                break;
+            }
+        }
+        let got = step_out_sec.expect("amplitude step never fell below threshold");
+        let wanted = step_at / tempo as f64;
+        eprintln!("[tempo] bungee alignment: step at {got:.3}s (expected {wanted:.3}s)");
+        assert!(
+            (got - wanted).abs() < 0.04,
+            "amplitude step misaligned: {got:.3}s vs {wanted:.3}s"
+        );
+
+        // Live tempo change mid-stream (as the UI slider does): 1 s at 1.0x then
+        // 1 s at 1.25x. Bungee's Stream re-times the in-flight latency tail at
+        // the new ratio and repositions its grain anchor by ~one hop, so the
+        // total is `emitted_at_1x + (media - emitted_at_1x) / 1.25` within that
+        // hop — not the naive 1.0 s + 0.8 s (measured: emitted_at_1x 38272,
+        // total 84762, anchor reposition ~308 frames).
+        let mut stage = BungeeStage::new(rate);
+        let first = feed_sine_stage(&mut stage, rate, rate as usize, f0, 0.3, 1.0, 2048);
+        let emitted_at_1x = first.len() / 2;
+        stage.set_tempo(1.25);
+        let mut out = first;
+        out.extend(feed_sine_stage(&mut stage, rate, rate as usize, f0, 0.3, 1.0, 2048));
+        let mut tail = Vec::new();
+        stage.drain(&mut tail);
+        out.extend_from_slice(&tail);
+        let produced = out.len() / 2;
+        let media = 2.0 * rate as f64;
+        let expected = emitted_at_1x as f64 + (media - emitted_at_1x as f64) / 1.25;
+        eprintln!("[tempo] bungee live change: out={produced}f retimed-expected={expected:.0}f");
+        assert!(out.iter().all(|v| v.is_finite()));
+        assert!(
+            (produced as f64 - expected).abs() < 600.0,
+            "live tempo change duration {produced}f vs retimed expectation {expected:.0}f"
+        );
+        let mut again = Vec::new();
+        stage.drain(&mut again);
+        assert!(again.is_empty(), "live-change drain was not one-shot");
+    }
+
+    /// Engine switches reset the incoming stage: after Bungee/Native/Tape
+    /// has buffered loud audio, switching to another active stage with silent
+    /// input must not leak the previous stage's tail. Also proves Bungee
+    /// resumes cleanly after a drain when media restarts without a flush.
+    #[test]
+    fn pitch_chain_switching_leaves_no_stale_output() {
+        let rate = 48_000u32;
+        let active = |native: bool| PlaybackParams {
+            pitch_semitones: 5.0,
+            tempo_ratio: 1.0,
+            native_stretch: native,
+            ..Default::default()
+        };
+        let kinds: [(&str, PlaybackParams); 3] = [
+            ("bungee", active(false)),
+            ("native", active(true)),
+            (
+                "tape",
+                PlaybackParams {
+                    mode_tape: true,
+                    pitch_semitones: 5.0,
+                    ..Default::default()
+                },
+            ),
+        ];
+        let tone = feed_sine_stage(
+            &mut TapeResampler::new(),
+            rate,
+            rate as usize / 2,
+            440.0,
+            0.5,
+            1.0,
+            CHUNK_FRAMES,
+        );
+        let silence = vec![0.0f32; 4096 * 2];
+        for (name_a, a) in &kinds {
+            for (name_b, b) in &kinds {
+                if name_a == name_b {
+                    continue;
+                }
+                let mut chain = PitchChain::new(rate);
+                let mut post = Vec::new();
+                for chunk in tone.chunks(CHUNK_FRAMES * 2) {
+                    chain.process(a, chunk, &mut post);
+                }
+                assert!(!post.is_empty());
+                post.clear();
+                chain.process(b, &silence, &mut post);
+                let peak = post.iter().fold(0.0f32, |m, v| m.max(v.abs()));
+                assert!(
+                    post.iter().all(|v| v.is_finite()),
+                    "{name_a}->{name_b}: non-finite output"
+                );
+                eprintln!("[switch] {name_a}->{name_b} peak={peak:.5}");
+                assert!(
+                    peak < 0.05,
+                    "{name_a}->{name_b}: stale audio leaked (peak {peak})"
+                );
+            }
+        }
+
+        // A completed drain does not poison a later media segment: feeding new
+        // input after the drain restarts the Bungee stream cleanly.
+        let mut stage = BungeeStage::new(rate);
+        stage.set_pitch(5.0);
+        let first = feed_sine_stage(&mut stage, rate, rate as usize, 440.0, 0.3, 1.0, 2048);
+        assert!(!first.is_empty());
+        let mut tail = Vec::new();
+        stage.drain(&mut tail);
+        assert!(!tail.is_empty());
+        // 1 s of media: the fresh stream's preroll (~0.2 s) must be trimmed
+        // before any audible frame is emitted, so 1 s is enough to see output.
+        let second = feed_sine_stage(&mut stage, rate, rate as usize, 440.0, 0.3, 1.0, 512);
+        assert!(!second.is_empty(), "Bungee did not restart after drain");
+        assert!(second.iter().all(|v| v.is_finite()));
+        let mut tail2 = Vec::new();
+        stage.drain(&mut tail2);
+        assert!(!tail2.is_empty(), "restarted Bungee drain was not armed");
+        let mut tail3 = Vec::new();
+        stage.drain(&mut tail3);
+        assert!(tail3.is_empty(), "restarted drain was not one-shot");
+    }
+
+    /// Offline default-engine E2E: a stereo WAV rendered through
+    /// `render_offline` with default `PlaybackParams` (Bungee Basic) runs the
+    /// same PitchChain path the live player uses — duration tracks tempo, the
+    /// +5 st target appears, and the output is finite.
+    #[test]
+    fn render_offline_bungee_e2e() {
+        let out_dir =
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/bungee-render-test");
+        std::fs::create_dir_all(&out_dir).unwrap();
+        let rate = 48_000u32;
+        let frames = rate as usize * 2;
+        let f0 = 440.0f64;
+        let semi = 5.0f64;
+        let expect = f0 * 2f64.powf(semi / 12.0);
+        let mut pcm = Vec::with_capacity(frames * 2);
+        for i in 0..frames {
+            let v = (i as f64 * f0 / rate as f64 * 2.0 * std::f64::consts::PI).sin() as f32
+                * 0.35355;
+            pcm.push(v);
+            pcm.push(-0.6 * v);
+        }
+        let in_wav = out_dir.join("bungee_in.wav");
+        write_wav_f32(&in_wav, rate, 2, &pcm).unwrap();
+        let params = PlaybackParams {
+            pitch_semitones: semi as f32,
+            tempo_ratio: 1.25,
+            ..Default::default()
+        };
+        assert_eq!(StageKind::of(&params), StageKind::Bungee);
+        let out_wav = out_dir.join("bungee_out.wav");
+        let r = render_offline(
+            &in_wav,
+            &params,
+            &out_wav,
+            None,
+            rate,
+            &crate::midi::default_soundfont(),
+        )
+        .expect("bungee offline render");
+        let wanted = r.in_secs / 1.25;
+        eprintln!(
+            "[bungee-e2e] in={:.3}s out={:.3}s expected={:.3}s",
+            r.in_secs, r.out_secs, wanted
+        );
+        assert!(
+            (r.out_secs - wanted).abs() < 0.01,
+            "bungee render duration {:.4}s vs expected {:.4}s",
+            r.out_secs,
+            wanted
+        );
+        let bytes = std::fs::read(&out_wav).expect("render output missing");
+        assert_eq!(&bytes[0..4], b"RIFF", "not a WAV");
+        let data_len = u32::from_le_bytes([bytes[40], bytes[41], bytes[42], bytes[43]]) as usize;
+        let samples: Vec<f32> = bytes[44..44 + data_len]
+            .chunks_exact(4)
+            .map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]]))
+            .collect();
+        assert!(
+            samples.iter().all(|v| v.is_finite()),
+            "offline Bungee render has non-finite samples"
+        );
+        let mono: Vec<f32> = samples.chunks_exact(2).map(|f| f[0]).collect();
+        let lo = mono.len() / 3;
+        let hi = mono.len() * 2 / 3;
+        let mid = &mono[lo..hi];
+        let g = |f: f64| goertzel_gain(mid, rate, f);
+        eprintln!(
+            "[bungee-e2e] g({expect:.0}Hz)={:.4} g({f0:.0}Hz)={:.4} frames={}",
+            g(expect),
+            g(f0),
+            mono.len()
+        );
+        assert!(g(expect) > 0.12, "offline Bungee shifted tone missing");
+        assert!(g(f0) < 0.005, "offline Bungee original pitch residual");
     }
 
     #[test]
@@ -3114,69 +4235,6 @@ mod tests {
             ..Default::default()
         };
         assert!((compute_step(&q) - 1.0).abs() < 1e-9);
-    }
-
-    #[test]
-    fn pitch_stage_is_neutral_at_unity_and_preserves_length() {
-        let mut s = RubberBandStage::new(48_000);
-        s.set_pitch(0.0);
-        s.set_tempo(1.0);
-        // A steady 440 Hz sine over ~0.5 s.
-        let frames = 24_000usize;
-        let mut input = Vec::with_capacity(frames * 2);
-        for i in 0..frames {
-            let v = (2.0 * std::f32::consts::PI * 440.0 * i as f32 / 48_000.0).sin() * 0.5;
-            input.push(v);
-            input.push(v);
-        }
-        let mut out = Vec::new();
-        // Feed in chunks so the streaming path is exercised.
-        for chunk in input.chunks(2048) {
-            s.process(chunk, &mut out);
-        }
-        assert!(
-            out.iter().all(|v| v.is_finite()),
-            "stage produced non-finite samples"
-        );
-        let produced = out.len() / 2;
-        assert!(produced > 0, "stage produced no output while streaming");
-        // At unity ratios the stream length must hold within one engine
-        // window (RT mode has no pad/trim compensation).
-        s.drain(&mut out);
-        let total = out.len() / 2;
-        assert!(total >= produced, "drain removed audio");
-        assert!(
-            (total as isize - frames as isize).abs() <= 16_384,
-            "unity stream length not preserved: in {frames} out {total}"
-        );
-        let energy: f32 = out.iter().map(|v| v * v).sum();
-        assert!(energy > 0.0);
-    }
-
-    #[test]
-    fn drain_is_oneshot_until_reset() {
-        let mut s = RubberBandStage::new(48_000);
-        s.set_pitch(5.0);
-        s.set_tempo(1.0);
-        let input = vec![0.1f32; 24_000 * 2];
-        let mut out = Vec::new();
-        for chunk in input.chunks(4096) {
-            s.process(chunk, &mut out);
-        }
-        s.drain(&mut out);
-        let after_first = out.len();
-        assert!(after_first > 0, "streaming + drain produced no audio");
-        // The final-flush drain latches: a second call must not emit more
-        // audio (the stretcher thread's eof_seen depends on it).
-        s.drain(&mut out);
-        assert_eq!(after_first, out.len(), "second drain emitted more audio");
-        s.reset();
-        let mut again = Vec::new();
-        for chunk in input.chunks(4096) {
-            s.process(chunk, &mut again);
-        }
-        s.drain(&mut again);
-        assert!(again.len() > 0, "reset did not re-arm the stage");
     }
 
     #[test]
@@ -3405,7 +4463,7 @@ mod tests {
 
     /// Estimate dominant frequency of `win` (mono f32) via upward zero
     /// crossings. For sine-like signals this is robust to the small AM the
-    /// R3 engine imposes.
+    /// stretcher engines impose.
     fn zc_freq(win: &[f32], rate: u32) -> f64 {
         if win.len() < 2 {
             return 0.0;

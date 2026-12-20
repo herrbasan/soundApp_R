@@ -8,7 +8,7 @@ Native Rust audio player built on **[nUI_rust](https://github.com/herrbasan/nUI_
 
 - **`nui` + `nui-demo` — moved to [nUI_rust](https://github.com/herrbasan/nUI_rust):** the native NUI component library (dual GPU OpenGL 3.3 / CPU softbuffer renderer, `swash`+`skrifa` typography, the full `slate` widget set, `DWMWA_CLOAK` zero-flash reveal) and `nui_demo.exe`, the component playground where NUI components are designed and polished. See that repository's README for details.
 - **`crates/soundapp` — Minimalist Player (`soundapp_r.exe`):**
-  - Fast-opening FFmpeg decode + lock-free `rtrb` ring buffer + `cpal` WASAPI output, cosine fades, 8-tap Lanczos resampling, and Rubber Band pitch/tempo/formant processing.
+  - Fast-opening FFmpeg decode + lock-free `rtrb` ring buffer + `cpal` WASAPI output, cosine fades, 8-tap Lanczos resampling, and independent pitch/tempo processing with **Bungee Basic** (the default and only exposed Pitch/Time engine, third-party MPL-2.0); the experimental owned **native HPS** engine (`crates/soundapp-stretch`) is retained in source and tests but not exposed in the UI.
   - **Independent multi-track Mixer (`M`):** a separate output graph and transport with up to 20 streaming stems, synchronized start/seek/loop, per-stem gain/equal-power pan/mute/solo, real VU meters, master gain, and recursive drop-to-add/replace. `Ctrl+Shift+D` opens live per-stem drift/buffer/underrun diagnostics. Opening Mixer pauses the main player; closing Mixer destroys its engine.
   - **Single instance:** normal launches hand the requested file to the already-running player through a named pipe, bring that player forward and exit. Harness/screenshot runs remain independent.
   - **Settings:** real output-device selection (reopens the output stream for player and Mixer at the device's default rate while preserving position), HQ oversampling, tray persistence with a Show/Quit tray icon, parameter lock and theme/transport options. Higher output rates are deliberately not offered: a 192 kHz shared-mode stream makes Windows resample continuously, even while paused.
@@ -22,15 +22,19 @@ Native Rust audio player built on **[nUI_rust](https://github.com/herrbasan/nUI_
 The normal build is **fully local** and builds every `nUI_rust` workspace member plus the player:
 
 ```powershell
-# Once only: keep nUI_rust next to soundApp_R and download the pinned native deps.
+# Once only: keep nUI_rust next to soundApp_R, download the pinned native deps,
+# and prepare the pinned Bungee Basic checkout (the default Pitch/Time engine).
 git clone https://github.com/herrbasan/nUI_rust ..\nUI_rust
 .\scripts\prepare-ci-deps.ps1
+.\scripts\prepare-bungee.ps1
 
 # Every build: no environment variables or manual setup needed.
 .\scripts\build-local.ps1
 ```
 
-The resulting binaries are `..\nUI_rust\target\release\nui_demo.exe` and `target\release\soundapp_r.exe`. `scripts\local-env.ps1` supplies the FFmpeg/SoundFont paths from `.deps\release`; existing `SOUNDAPP_FFMPEG_*` and `SOUNDAPP_SOUNDFONT` overrides still win.
+The resulting binaries are `..\nUI_rust\target\release\nui_demo.exe` and `target\release\soundapp_r.exe`. `scripts\local-env.ps1` supplies the FFmpeg/SoundFont paths from `.deps\release` and validates the pinned `.deps\bungee` checkout (with its `eigen`/`pffft` submodules); existing `SOUNDAPP_FFMPEG_*` and `SOUNDAPP_SOUNDFONT` overrides still win. `prepare-bungee.ps1` is run explicitly only (it is the only script that touches the network for Bungee).
+
+**Licensing note:** Bungee Basic is third-party MPL-2.0 source (file-level copyleft) compiled unmodified from the pinned `.deps/bungee` checkout; our only authored Bungee-facing file is `crates/soundapp/src/bungee_shim.cpp`. Distribution packages ship `licenses/Bungee-MPL-2.0.txt` and a source/provenance notice. **Known unresolved distribution blocker:** the pinned FFmpeg DLL bundle is a `win64-gpl-shared` build whose `LICENSE.txt` is GPLv3, while older notices described the DLLs as LGPL-2.1-or-later; see `docs/research/time-stretching/19-bungee-default-r3-removal.md`.
 
 For a plain `cargo run/build`, clone `nUI_rust` next to this repo as above. Cargo resolves the player and shell through relative path dependencies.
 
