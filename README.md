@@ -34,7 +34,7 @@ git clone https://github.com/herrbasan/nUI_rust ..\nUI_rust
 
 The resulting binaries are `..\nUI_rust\target\release\nui_demo.exe` and `target\release\soundapp_r.exe`. `scripts\local-env.ps1` supplies the FFmpeg/SoundFont paths from `.deps\release` and validates the pinned `.deps\bungee` checkout (with its `eigen`/`pffft` submodules); existing `SOUNDAPP_FFMPEG_*` and `SOUNDAPP_SOUNDFONT` overrides still win. `prepare-bungee.ps1` is run explicitly only (it is the only script that touches the network for Bungee).
 
-**Licensing note:** Bungee Basic is third-party MPL-2.0 source (file-level copyleft) compiled unmodified from the pinned `.deps/bungee` checkout; our only authored Bungee-facing file is `crates/soundapp/src/bungee_shim.cpp`. Distribution packages ship `licenses/Bungee-MPL-2.0.txt` and a source/provenance notice. **Known unresolved distribution blocker:** the pinned FFmpeg DLL bundle is a `win64-gpl-shared` build whose `LICENSE.txt` is GPLv3, while older notices described the DLLs as LGPL-2.1-or-later; see `docs/research/time-stretching/19-bungee-default-r3-removal.md`.
+**Licensing note:** Bungee Basic is third-party MPL-2.0 source (file-level copyleft) compiled unmodified from the pinned `.deps/bungee` checkout; our only authored Bungee-facing file is `crates/soundapp/src/bungee_shim.cpp`. Distribution packages ship `licenses/Bungee-MPL-2.0.txt` and a source/provenance notice. FFmpeg is pinned to the unmodified **LGPL v3** `win64-lgpl-shared` build `n8.1.4-43-gfc652537fd` from FFmpeg-Builds; packages ship its license and exact source/build provenance under `licenses/`.
 
 For a plain `cargo run/build`, clone `nUI_rust` next to this repo as above. Cargo resolves the player and shell through relative path dependencies.
 

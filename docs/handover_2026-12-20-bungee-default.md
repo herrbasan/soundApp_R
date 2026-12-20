@@ -1,7 +1,7 @@
 # SoundApp engine handover — Bungee default and Rubber Band removal
 
 Date: 2026-12-20.
-Status: **Bungee Basic is SoundApp's default time-stretch engine. Rubber Band source and build integration are deleted. Native HPS remains in the codebase for future work but has no UI presence. Unreleased.**
+Status: **Bungee Basic is SoundApp's default time-stretch engine. Rubber Band source and build integration are deleted. Native HPS remains in the codebase for future work but has no UI presence. Release target: v0.2.11.**
 
 ## 1. Final product state
 
@@ -86,38 +86,44 @@ This installation is **not source, not packaged, and never the current app**. Th
 
 ## 7. Licensing and distribution state
 
-Packaging now carries:
+Packaging carries:
 
 - Bungee's MPL-2.0 licence.
 - Upstream URL, tag, exact commit, and Eigen/PFFFT pins.
 - Identification of our authored shim.
 - A statement that modified Bungee files must be published if ever changed.
+- FFmpeg's GNU LGPL v3 licence and exact source/build provenance.
 
-**Commercial distribution is not yet cleared.** The pinned FFmpeg bundle identifies itself as `win64-gpl-shared` with a GPLv3 licence, while older build/packaging notes described it as LGPL-2.1-or-later. That inconsistency remains an explicit distribution blocker. Replacing Rubber Band solved only one licensing problem.
+The earlier FFmpeg GPL/LGPL mismatch is **resolved**. The active `deps-v2` bundle uses the unmodified FFmpeg-Builds `ffmpeg-n8.1.4-43-gfc652537fd-win64-lgpl-shared-8.1.zip` package from `autobuild-2026-12-19-13-21`, with upstream FFmpeg commit `fc652537fd46691a7f29c9dcd2de4aaca45cec6f`. Its original archive SHA-256 is `39079964544096420d8584e7fe4e2f793b41b161adf771b3de2b38ae926c18bb`; the combined SoundApp dependency archive is separately SHA-256 pinned.
+
+`prepare-ci-deps.ps1` verifies the combined archive checksum, shipped LGPL-v3 text, exact FFmpeg version, `--enable-version3`, absence of `--enable-gpl`, and the required DLL ABI. `local-env.ps1` checks the pinned package's licence/provenance, and `make-dist.ps1` refuses to package a non-LGPL-v3 FFmpeg runtime. This resolves the identified FFmpeg blocker; it is not a new legal review of every other bundled component.
 
 ## 8. Verification at handover
 
-- **SoundApp:** 116 passed, 0 failed, 13 environment-dependent tests ignored.
-- **soundapp-stretch default suite:** 133 passed, 0 failed, 6 ignored (known F3 plus five documented negative HpsMr gates).
-- **Quality lab:** 27/27 self-tests.
-- **Bungee wrapper:** 23/23 checks.
-- Release build succeeds after Rubber Band removal.
-- Default Bungee and legacy R3 renders were independently run and produce distinct, correctly labelled outputs.
-- `--formant` exits 2 without creating output.
-- Cloaked Parameters captures verify the final UI: no engine switch, engine text, or formant row.
+Post-FFmpeg-migration verification:
+
+- **SoundApp:** `cargo test -p soundapp` — 116 passed, 0 failed, 13 environment-dependent tests ignored.
+- **soundapp-stretch default suite:** `cargo test -p soundapp-stretch --release` — 133 passed, 0 failed, 6 ignored (known F3 plus five documented negative HpsMr gates). H12 is explicitly a release-performance gate.
+- **Quality lab:** `python scripts/quality_lab/lab.py selftest` — 27/27.
+- Release build succeeds against the LGPL headers/import libraries.
+- `make-dist.ps1 -NoZip` succeeds, including the fully cloaked standalone smoke test.
+- The new runtime decoded five seconds of the fallback M4A test media without errors.
+- All seven FFmpeg DLLs are byte-identical across `.deps/release/ffmpeg/bin`, `target/release`, and `dist/soundapp_r`.
+- A fresh `deps-v2` download through `prepare-ci-deps.ps1` passed checksum, extraction, LGPL, version, and configuration checks.
+
+Earlier Bungee verification remains valid: 23/23 wrapper checks; distinct, correctly labelled default Bungee and legacy R3 renders; `--formant` exits 2 without output; and cloaked Parameters captures show no engine switch, engine text, or formant row.
 
 The five negative HpsMr tests retain their assertions and are reproducible with `--ignored`; they are not hidden passing features.
 
 ## 9. Worktree state and next decisions
 
-**No release or publication was made.** This document records the completed migration; see git history for the commit.
+**SoundApp application release: v0.2.11.** The verified native dependency bundle is published separately as `deps-v2`; a fresh download through `prepare-ci-deps.ps1` passed checksum, extraction, licence, version, and configuration checks. This document covers Bungee migration commit `2704dc0` and the subsequent FFmpeg dependency migration.
 
 Next sensible decisions, in order:
 
 1. Use the Bungee-default player normally and report any material/ratio-specific defects.
-2. Resolve the FFmpeg GPL/LGPL dependency mismatch before any proprietary distribution.
-3. Review and commit the finished migration when the owner is satisfied with the working build.
-4. Keep owned-engine experiments offline/source-only unless a future result earns another UI experiment.
+2. Keep the verified LGPL FFmpeg dependency pinned; repeat the licence/configuration checks when upgrading it.
+3. Keep owned-engine experiments offline/source-only unless a future result earns another UI experiment.
 
 ## 10. Detailed records
 

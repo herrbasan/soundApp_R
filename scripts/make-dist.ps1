@@ -7,8 +7,7 @@
 #
 # Contents:
 #   soundapp_r.exe                  GUI-subsystem player
-#   av*-62/60.dll, sw*-6/9.dll      FFmpeg runtime DLLs — staged by build.rs
-#                                   (license status unresolved: see NOTICES.txt)
+#   av*-62/60.dll, sw*-6/9.dll      FFmpeg 8.1 runtime DLLs (LGPL v3)
 #   libfluidsynth-3.dll, sndfile.dll  FluidSynth runtime (LGPL)
 #   soundfonts\default.sf2          General MIDI SoundFont (reference tree)
 #   metronome\*.wav                 metronome clicks (falls back to synthesized)
@@ -32,6 +31,13 @@ $dist = Join-Path $root 'dist\soundapp_r'
 $release = Join-Path $root 'target\release'
 $refTree = 'D:\Work\_GIT\SoundApp'
 $assetRoot = Join-Path $root 'crates\soundapp\assets'
+$ffmpegRoot = if ($env:SOUNDAPP_FFMPEG_BIN) {
+    Split-Path -Parent $env:SOUNDAPP_FFMPEG_BIN
+} else {
+    Join-Path $root '.deps\release\ffmpeg'
+}
+$ffmpegLicense = Join-Path $ffmpegRoot 'LICENSE.txt'
+$ffmpegSourceNotice = Join-Path $ffmpegRoot 'SOURCE-NOTICE.txt'
 
 # --- 0. Release build (skipped when fresh, forced by missing exe) ------------
 $exe = Join-Path $release 'soundapp_r.exe'
@@ -106,6 +112,18 @@ Copy-Item $bungeeLicense (Join-Path $lic 'Bungee-MPL-2.0.txt')
 Copy-Item (Join-Path $root 'crates\soundapp\vendor\fluidsynth\LICENSE') (Join-Path $lic 'FluidSynth-LGPL-2.1.txt')
 Copy-Item (Join-Path $root 'crates\soundapp\vendor\libopenmpt\LICENSE') (Join-Path $lic 'libopenmpt-BSD-3-Clause.txt')
 Copy-Item (Join-Path $root 'crates\soundapp\vendor\ffmpeg-decoder\LICENSE') (Join-Path $lic 'FFmpeg-Decoder-MIT.txt')
+foreach ($path in @($ffmpegLicense, $ffmpegSourceNotice)) {
+    if (-not (Test-Path $path)) {
+        throw "FFmpeg license/provenance missing: $path (run .\scripts\prepare-ci-deps.ps1)"
+    }
+}
+$ffmpegLicenseText = [System.IO.File]::ReadAllText($ffmpegLicense)
+if ($ffmpegLicenseText -notmatch 'GNU LESSER GENERAL PUBLIC LICENSE' -or
+    $ffmpegLicenseText -notmatch 'Version 3, 29 June 2007') {
+    throw "FFmpeg runtime is not the verified LGPL v3 package: $ffmpegLicense"
+}
+Copy-Item $ffmpegLicense (Join-Path $lic 'FFmpeg-LGPL-3.0.txt')
+Copy-Item $ffmpegSourceNotice (Join-Path $lic 'FFmpeg-SOURCE-NOTICE.txt')
 
 $bungeeSourceNotice = @"
 Bungee Basic - MPL-2.0 source and provenance notice
@@ -141,14 +159,13 @@ soundapp_r distribution - third-party notices
 =============================================
 
  FFmpeg (avformat/avcodec/avutil/swresample/avfilter/avdevice/swscale DLLs)
-   Runtime DLLs built from the reference SoundApp tree. Source: https://ffmpeg.org
-   KNOWN DISTRIBUTION BLOCKER - LICENSE INCONSISTENCY (unresolved):
-   The pinned FFmpeg bundle extracted under .deps/ffmpeg-extract is a
-   win64-gpl-shared build whose LICENSE.txt is GPLv3, while this notice and the
-   build tree have described the DLLs as LGPL-2.1-or-later. That conflict
-   (docs/research/time-stretching/04-soundapp-current-state.md section 12.2)
-   must be resolved before distributing a combined work. No proprietary
-   licensing claim is made here.
+   GNU LGPL v3, dynamically linked. Unmodified win64-lgpl-shared binaries
+   from FFmpeg-Builds (formerly BtbN), package n8.1.4-43-gfc652537fd.
+   Upstream source: https://github.com/FFmpeg/FFmpeg
+   Source commit: fc652537fd46691a7f29c9dcd2de4aaca45cec6f
+   Build release: autobuild-2026-12-19-13-21
+   See FFmpeg-LGPL-3.0.txt and FFmpeg-SOURCE-NOTICE.txt in this folder for
+   the license, original archive checksum, and source/build locations.
  FluidSynth (libfluidsynth-3.dll, sndfile.dll)
    LGPL-2.1-or-later. Vendored: crates/soundapp/vendor/fluidsynth
  GeneralUser GS SoundFont (soundfonts/default.sf2)

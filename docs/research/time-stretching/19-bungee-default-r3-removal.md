@@ -114,13 +114,16 @@ release. Unrelated uncommitted work in the working tree was preserved.
   retained in source/tests but not exposed in the UI, the MPL-2.0 note, the build prerequisite and
   the legacy lab baseline.
 
-## 6. Remaining license blocker
+## 6. License blocker at this milestone (resolved later on 2026-12-20)
 
 - The FFmpeg pinned bundle is `ffmpeg-N-128100-gceb466cbcd-win64-gpl-shared` with a GPLv3
   `LICENSE.txt`, while the build/packaging notes have described the DLLs as LGPL-2.1-or-later
-  (`docs/research/time-stretching/04-soundapp-current-state.md` §12.2). This **inconsistency is
-  unresolved** and remains a distribution blocker; the packaging notices now state it explicitly
-  instead of claiming proprietary licensing is complete.
+  (`docs/research/time-stretching/04-soundapp-current-state.md` §12.2). This inconsistency was a
+  distribution blocker at the Bungee migration milestone; the packaging notices stated it explicitly
+  instead of claiming proprietary licensing was complete.
+- **Follow-up:** `deps-v2` replaced that package with the verified unmodified FFmpeg
+  `n8.1.4-43-gfc652537fd` `win64-lgpl-shared` build (LGPL v3). Exact source/build provenance,
+  checksums, validation, and regression results are in `docs/handover_2026-12-20-bungee-default.md` §7–8.
 - Bungee Basic is MPL-2.0 (file-level copyleft); upstream is compiled unmodified from the ignored
   checkout and nothing under `.deps/bungee` is vendored or modified.
 

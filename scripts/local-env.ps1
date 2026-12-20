@@ -9,6 +9,7 @@ if (-not (Test-Path (Join-Path $nuiRepo 'crates\nui\Cargo.toml'))) {
 }
 
 $ffmpeg = Join-Path $soundAppRepo '.deps\release\ffmpeg'
+$usingPinnedFfmpeg = -not ($env:SOUNDAPP_FFMPEG_INCLUDE -or $env:SOUNDAPP_FFMPEG_LIB -or $env:SOUNDAPP_FFMPEG_BIN)
 if (-not $env:SOUNDAPP_FFMPEG_INCLUDE) { $env:SOUNDAPP_FFMPEG_INCLUDE = Join-Path $ffmpeg 'include' }
 if (-not $env:SOUNDAPP_FFMPEG_LIB) { $env:SOUNDAPP_FFMPEG_LIB = Join-Path $ffmpeg 'lib' }
 if (-not $env:SOUNDAPP_FFMPEG_BIN) { $env:SOUNDAPP_FFMPEG_BIN = Join-Path $ffmpeg 'bin' }
@@ -23,7 +24,22 @@ foreach ($path in @(
     $env:SOUNDAPP_SOUNDFONT
 )) {
     if (-not (Test-Path $path)) {
-        throw "Build dependency missing: $path`nRun .\scripts\prepare-ci-deps.ps1 once to download the pinned FFmpeg/SoundFont bundle."
+        throw "Build dependency missing: $path`nRun .\scripts\prepare-ci-deps.ps1 once to download the pinned LGPL FFmpeg 8.1/SoundFont bundle."
+    }
+}
+
+if ($usingPinnedFfmpeg) {
+    $ffmpegLicense = Join-Path $ffmpeg 'LICENSE.txt'
+    $ffmpegSourceNotice = Join-Path $ffmpeg 'SOURCE-NOTICE.txt'
+    foreach ($path in @($ffmpegLicense, $ffmpegSourceNotice)) {
+        if (-not (Test-Path $path)) {
+            throw "Pinned FFmpeg provenance missing: $path`nRun .\scripts\prepare-ci-deps.ps1 to restore the verified LGPL bundle."
+        }
+    }
+    $licenseText = [System.IO.File]::ReadAllText($ffmpegLicense)
+    if ($licenseText -notmatch 'GNU LESSER GENERAL PUBLIC LICENSE' -or
+        $licenseText -notmatch 'Version 3, 29 June 2007') {
+        throw "Pinned FFmpeg license is not LGPL v3: $ffmpegLicense`nRun .\scripts\prepare-ci-deps.ps1 to restore the verified bundle."
     }
 }
 

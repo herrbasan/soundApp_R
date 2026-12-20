@@ -1,5 +1,5 @@
 // Compiles the C bridge over the reference SoundApp FFmpeg decoder and wires up
-// linking against the vendored FFmpeg 7 import libs.
+// linking against the pinned FFmpeg 8.1 LGPL import libs.
 //
 // The actual compile+archive runs through `vcvars64.bat` in a generated batch
 // file: `cl.exe` needs the MSVC environment (INCLUDE/LIB/PATH), and driving that

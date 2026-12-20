@@ -85,7 +85,7 @@ Compiled 2026-12-19. The purpose is to understand time-scale modification well e
     - 120 SoundApp tests and release build passed at that milestone; live tempo-change grain-anchor behavior and build prerequisite are documented. Bungee becomes default in `19`.
 
 19. **[Bungee default and R3 removal](19-bungee-default-r3-removal.md)** — owner-approved migration to the third-party default.
-    - Exact source/build deletions (`vendor/rubberband`, `RubberBandStage`, `StageKind::R3`), Bungee-default dispatch and UI, frozen legacy `base_r3` lab baseline via `{r3_exe}`, MPL-2.0 packaging notices, 117 SoundApp tests and the remaining FFmpeg GPL/LGPL blocker.
+    - Exact source/build deletions (`vendor/rubberband`, `RubberBandStage`, `StageKind::R3`), Bungee-default dispatch and UI, frozen legacy `base_r3` lab baseline via `{r3_exe}`, MPL-2.0 packaging notices, and 117 SoundApp tests at that milestone. Its remaining FFmpeg GPL/LGPL blocker was resolved later on 2026-12-20 by the pinned `deps-v2` LGPL-v3 package; see the consolidated handover §7–8.
 
 ## Evidence conventions
 

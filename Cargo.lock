@@ -1796,7 +1796,7 @@ dependencies = [
 
 [[package]]
 name = "soundapp"
-version = "0.2.10"
+version = "0.2.11"
 dependencies = [
  "cpal",
  "nui",
@@ -1809,7 +1809,7 @@ dependencies = [
 
 [[package]]
 name = "soundapp-setup"
-version = "0.2.10"
+version = "0.2.11"
 dependencies = [
  "nui-shell",
 ]
